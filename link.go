@@ -206,9 +206,7 @@ func runJob(j job) map[string]any {
 		cmd := exec.Command(exe, j.Kind)
 		cmd.Env = append(os.Environ(), "VOLENT_NO_FETCH=1", "VOLENT_NO_BROWSER=1", "NO_COLOR=1")
 		out, err := cmd.CombinedOutput()
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		detail := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[len(lines)-1]), "volent:"))
-		return map[string]any{"ok": err == nil, "detail": detail}
+		return map[string]any{"ok": err == nil, "detail": jobDetail(string(out))}
 	case "api":
 		bad := func(status int, title string) map[string]any {
 			return map[string]any{"status": status, "content_type": "application/json",
@@ -247,9 +245,36 @@ func runJob(j job) map[string]any {
 	return map[string]any{"ok": false, "detail": "unknown job"}
 }
 
+// jobDetail picks the line Control should show from an up/down run: the error
+// if it failed, else the last outcome line (✓ ...), without its mark.
+func jobDetail(out string) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	pick := ""
+	for i := len(lines) - 1; i >= 0 && pick == ""; i-- {
+		l := strings.TrimSpace(lines[i])
+		switch {
+		case strings.HasPrefix(l, "volent:"):
+			pick = strings.TrimSpace(strings.TrimPrefix(l, "volent:"))
+		case strings.HasPrefix(l, "✓"):
+			pick = l
+		}
+	}
+	if pick == "" && len(lines) > 0 {
+		pick = strings.TrimSpace(lines[len(lines)-1])
+	}
+	pick = strings.TrimSpace(strings.TrimLeft(pick, "✓✗! "))
+	if len(pick) > 200 {
+		pick = pick[:200]
+	}
+	return pick
+}
+
 func cmdAgent(args []string) error {
 	if !linked() {
-		return errors.New("not linked; run volent link")
+		// A clean exit, so a login service does not restart it in a loop.
+		say("not linked; run volent link")
+		removeLoginItem()
+		return nil
 	}
 	if u, err := os.ReadFile(linkFile() + ".url"); err == nil {
 		controlURL = strings.TrimSpace(string(u))
@@ -257,6 +282,13 @@ func cmdAgent(args []string) error {
 	if !reControl.MatchString(controlURL) {
 		return errors.New("bad Control URL in " + linkFile() + ".url")
 	}
+	// One agent per machine: a second one would answer Control's jobs too.
+	unlock, err := takeNamedLock("agent.lock", "an agent is already running for this machine")
+	if err != nil {
+		say("%v", err)
+		return nil
+	}
+	defer unlock()
 	tb, _ := os.ReadFile(linkFile())
 	token := strings.TrimSpace(string(tb))
 	back := 5 * time.Second

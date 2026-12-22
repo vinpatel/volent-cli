@@ -57,14 +57,18 @@ func startDetached(prog string, args []string, errFile string, env []string) (in
 // takeLock opens the lock file with no sharing: a second opener fails until
 // this process exits.
 func takeLock() (func(), error) {
+	return takeNamedLock("lock", "another volent up or down is running; try again in a moment")
+}
+
+func takeNamedLock(name, busy string) (func(), error) {
 	root := getDirs().Root
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, err
 	}
-	p, _ := syscall.UTF16PtrFromString(filepath.Join(root, "lock"))
+	p, _ := syscall.UTF16PtrFromString(filepath.Join(root, name))
 	h, err := syscall.CreateFile(p, syscall.GENERIC_READ|syscall.GENERIC_WRITE, 0, nil, syscall.OPEN_ALWAYS, syscall.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
-		return nil, errors.New("another volent up or down is running; try again in a moment")
+		return nil, errors.New(busy)
 	}
 	return func() { syscall.CloseHandle(h) }, nil
 }
