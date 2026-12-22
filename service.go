@@ -6,7 +6,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // The agent starts at every login, as you, with no admin rights:
@@ -142,8 +144,10 @@ func stopAgent() {
 		exec.Command("taskkill", "/F", "/IM", "volent-agent.exe").Run()
 	}
 	removeLoginItem()
-	if runtime.GOOS != "windows" {
-		exec.Command("pkill", "-f", selfExe()+" agent").Run()
+	if b, err := os.ReadFile(filepath.Join(getDirs().Root, "agent.pid")); err == nil {
+		if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); pid > 1 && procMatches(pid, "agent") {
+			stopProcess(pid, 3*time.Second)
+		}
 	}
 }
 

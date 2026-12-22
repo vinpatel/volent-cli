@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -289,10 +290,16 @@ func cmdAgent(args []string) error {
 		return nil
 	}
 	defer unlock()
+	pidFile := filepath.Join(getDirs().Root, "agent.pid")
+	os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	defer os.Remove(pidFile)
 	tb, _ := os.ReadFile(linkFile())
 	token := strings.TrimSpace(string(tb))
 	back := 5 * time.Second
 	for {
+		if !linked() { // volent unlink removed the token
+			return nil
+		}
 		code, b := cpost("/api/machine/poll", agentReport(), token, 40*time.Second)
 		switch code {
 		case 200:
