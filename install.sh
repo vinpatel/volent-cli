@@ -22,6 +22,9 @@ BIN="$HOME/.local/bin"
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
   T=$(printf '\033[38;2;61;220;196m'); O=$(printf '\033[38;2;242;128;59m'); D=$(printf '\033[38;2;161;161;161m'); R=$(printf '\033[0m')
 else T=; O=; D=; R=; fi
+# A terminal we can ask questions on (not just a /dev/tty node: without a
+# controlling terminal, opening it fails).
+has_tty() { (: </dev/tty) 2>/dev/null; }
 say() { printf '  %s\n' "$*"; }
 ok() { printf '  %s✓%s %s\n' "$T" "$R" "$*"; }
 die() { printf '  %s✗%s %s\n' "$O" "$R" "$*" >&2; exit 1; }
@@ -99,7 +102,7 @@ if [ "$os" = linux ]; then
     elif command -v pacman >/dev/null 2>&1; then pk="pacman -S --needed qemu-base edk2-ovmf"
     elif command -v zypper >/dev/null 2>&1; then pk="zypper install -y qemu-x86 qemu-ovmf-x86_64"
     else pk=""; fi
-    if [ -n "$pk" ] && [ -r /dev/tty ] && [ -z "${VOLENT_NO_SETUP:-}" ]; then
+    if [ -n "$pk" ] && has_tty && [ -z "${VOLENT_NO_SETUP:-}" ]; then
       printf '  Run "sudo %s" now? [Y/n] ' "$pk"
       read -r a </dev/tty || a=n
       case "$a" in n* | N*) VOLENT_NO_SETUP=1 ;; *) sudo $pk </dev/tty || die "the package install failed" ;; esac
@@ -122,7 +125,7 @@ fi
 printf '\n'
 if [ -n "${VOLENT_NO_SETUP:-}" ]; then
   say "Done. Start it with: volent setup"
-elif [ -r /dev/tty ]; then
+elif has_tty; then
   exec "$LIB/volent" setup </dev/tty
 else
   exec "$LIB/volent" setup
