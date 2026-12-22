@@ -349,9 +349,13 @@ func up(o upOpts) error {
 		"-drive", "if=none,id=disk0,format=qcow2,file=" + nodeFile("disk.qcow2"),
 		"-device", "virtio-blk-pci,drive=disk0",
 		"-netdev", fmt.Sprintf("user,id=n0,net=169.254.169.0/24,guestfwd=tcp:169.254.169.254:80-%s,hostfwd=tcp:127.0.0.1:%d-:%d", imds, port, guestAPIPort),
-		"-device", "virtio-net-pci,netdev=n0",
-		"-display", "none", "-monitor", "none",
+		"-device", "virtio-net-pci,netdev=n0,romfile=",
+		"-vga", "none", "-display", "none", "-monitor", "none",
 		"-chardev", serial, "-serial", "chardev:ser0",
+	}
+	// A QEMU shipped with volent keeps its ROMs next to its firmware.
+	if share := filepath.Dir(kit.Code); strings.HasPrefix(share, exeDir()) {
+		qargs = append(qargs, "-L", share)
 	}
 	step("starting on %s (%s vCPU, %s MiB)", kit.AccelNote, cpus, mem)
 	t0 := time.Now()
