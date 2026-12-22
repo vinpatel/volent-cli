@@ -23,10 +23,10 @@ const usageText = `volent: run a VOLENT volary on this machine, managed from any
   volent version
 
 Free on your own machine. Want it on even when this computer is off? We can
-host it for you: https://app.volent.dev/billing
+host it for you: https://volent.dev/pricing/
 `
 
-var version = "0.1.0-dev"
+var version = "0.1.0"
 
 func main() {
 	args := os.Args[1:]

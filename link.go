@@ -86,6 +86,9 @@ func cmdLink(args []string) error {
 		name = "my-machine"
 	}
 	code, b := cpost("/api/link/start", map[string]string{"machine": name}, "", 40*time.Second)
+	if code == 404 {
+		return errLinkNotOpen
+	}
 	if code != 200 {
 		return fmt.Errorf("could not reach %s to link (HTTP %d). Try again later: volent link", controlURL, code)
 	}
@@ -330,12 +333,17 @@ func cmdAgent(args []string) error {
 
 // --- setup: the one command an installer runs ------------------------------------
 
+// errLinkNotOpen: the account service does not offer linking (yet).
+var errLinkNotOpen = errors.New("linking this machine to an account is not open yet; try again later: volent link")
+
 func cmdSetup(args []string) error {
 	if err := up(upOpts{}); err != nil {
 		return err
 	}
 	if os.Getenv("VOLENT_NO_ACCOUNT") == "" && !linked() {
-		if err := cmdLink(nil); err != nil {
+		if err := cmdLink(nil); err == errLinkNotOpen {
+			fmt.Printf("\n  %s\n", dim("Seeing it from any browser with a free account is coming soon: volent link"))
+		} else if err != nil {
 			warn("%v", err)
 		}
 	} else if linked() {
@@ -343,6 +351,6 @@ func cmdSetup(args []string) error {
 	}
 	fmt.Println()
 	fmt.Printf("  %s\n", dim("Free on your own machine. Want it on even when this computer is off?"))
-	fmt.Printf("  %s\n\n", dim("We can host it for you: https://app.volent.dev/billing"))
+	fmt.Printf("  %s\n\n", dim("We can host it for you: https://volent.dev/pricing/"))
 	return nil
 }
