@@ -35,7 +35,14 @@ type manifest struct {
 
 func (m *manifest) F(k string) string { return m.Fields[k] }
 
+// testKey replaces the pinned key in this package's own tests only (they
+// cannot sign with VOLENT's real key). Nothing outside the tests sets it.
+var testKey ed25519.PublicKey
+
 func pinnedKey() ed25519.PublicKey {
+	if testKey != nil {
+		return testKey
+	}
 	der, err := base64.StdEncoding.DecodeString(pubkeySPKIB64)
 	if err != nil {
 		panic(err)
@@ -217,7 +224,7 @@ func cmdVerify(args []string) error {
 	}
 	man, err := findManifest(where)
 	if err != nil {
-		return fmt.Errorf("no image found at %s (volent fetch gets the public preview)", where)
+		return fmt.Errorf("no image found at %s (volent fetch gets the current one)", where)
 	}
 	_, err = verifyImage(man)
 	return err

@@ -48,9 +48,11 @@ const (
 	slimMaxPatch  = 64 << 10
 )
 
-func fetchSlim(baseURL, in string, m *manifest) error {
-	base := filepath.Join(in, filepath.Base(baseURL))
-	if err := dl(baseURL+".slim.json", base+".slim.json", 65536, false); err != nil {
+// fetchSlim gets <stem>.slim.json and <stem>.slim.gz with get and rebuilds
+// the raw disk. errNotFound when the slim files are not offered.
+func fetchSlim(get func(name, out string, max int64, progress bool) error, in, stem string, m *manifest) error {
+	base := filepath.Join(in, stem)
+	if err := get(stem+".slim.json", base+".slim.json", 65536, false); err != nil {
 		return err
 	}
 	rawBytes, err := strconv.ParseInt(m.F("raw_bytes"), 10, 64)
@@ -60,8 +62,8 @@ func fetchSlim(baseURL, in string, m *manifest) error {
 	if !reSHA.MatchString(m.F("raw_sha256")) {
 		return refuse("the signed manifest carries no sha256 for the raw image.")
 	}
-	step("downloading %s (slim: one update slot, rebuilt here)", filepath.Base(baseURL)+".slim.gz")
-	if err := dl(baseURL+".slim.gz", base+".slim.gz", slimMaxGz, true); err != nil {
+	step("downloading %s (slim: one update slot, rebuilt here)", stem+".slim.gz")
+	if err := get(stem+".slim.gz", base+".slim.gz", slimMaxGz, true); err != nil {
 		if errors.Is(err, errNotFound) {
 			return errNotFound
 		}

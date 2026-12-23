@@ -85,6 +85,10 @@ func cmdLink(args []string) error {
 	if name == "" {
 		name = "my-machine"
 	}
+	// Signed in already: link with the sign-in, no second code.
+	if done, err := linkSignedIn(name); done || err != nil {
+		return err
+	}
 	code, b := cpost("/api/link/start", map[string]string{"machine": name}, "", 40*time.Second)
 	if code == 404 {
 		return errLinkNotOpen
@@ -122,19 +126,51 @@ func cmdLink(args []string) error {
 			if r.Token == "" {
 				return errors.New("Control answered without a token")
 			}
-			os.MkdirAll(getDirs().Root, 0o700)
-			if err := writePrivate(linkFile(), r.Token+"\n"); err != nil {
-				return err
-			}
-			writePrivate(linkFile()+".url", controlURL+"\n")
-			ok("linked as %s -- it shows in your fleet at %s", bold(r.Host), controlURL)
-			return startAgent()
+			return saveLink(r.Token, r.Host)
 		case 202, 0:
 		default:
 			return errors.New("the link code expired or was refused. Run volent link for a new one")
 		}
 	}
 	return errors.New("no approval within 15 minutes. Run volent link when you are ready")
+}
+
+// linkSignedIn links this machine with the account sign-in (POST
+// /api/v1/machines/link). done=false when there is no usable sign-in for
+// this Control or Control does not offer it, so the browser code is used.
+func linkSignedIn(machine string) (bool, error) {
+	a := loadAccount()
+	if a == nil || a.Control != controlURL {
+		return false, nil
+	}
+	c := &client{base: a.Control, token: a.token}
+	b, err := c.do("POST", "/api/v1/machines/link", map[string]string{"machine": machine})
+	if err != nil {
+		var ae *apiError
+		if err == errSignedOut || (errors.As(err, &ae) && (ae.Status == 404 || ae.Status == 405)) {
+			return false, nil
+		}
+		return true, err
+	}
+	var r struct {
+		Token string `json:"token"`
+		Host  string `json:"host"`
+	}
+	json.Unmarshal(b, &r)
+	if r.Token == "" {
+		return true, errors.New("your account service answered without a link token")
+	}
+	return true, saveLink(r.Token, r.Host)
+}
+
+func saveLink(token, host string) error {
+	os.MkdirAll(getDirs().Root, 0o700)
+	if err := writePrivate(linkFile(), token+"\n"); err != nil {
+		return err
+	}
+	writePrivate(linkFile()+".url", controlURL+"\n")
+	ok("linked as %s -- it shows in your fleet at %s", bold(host), controlURL)
+	return startAgent()
 }
 
 func writePrivate(path, s string) error {
@@ -336,7 +372,19 @@ func cmdAgent(args []string) error {
 // errLinkNotOpen: the account service does not offer linking (yet).
 var errLinkNotOpen = errors.New("linking this machine to an account is not open yet; try again later: volent link")
 
+// cmdSetup is the first run. Hosted is the default: sign in. With --local
+// (the legacy way) it fetches the image through Control, boots it here and
+// offers to link it.
 func cmdSetup(args []string) error {
+	local := os.Getenv("VOLENT_LOCAL") != ""
+	for _, a := range args {
+		if a == "--local" {
+			local = true
+		}
+	}
+	if !local {
+		return cmdLogin(nil)
+	}
 	if err := up(upOpts{}); err != nil {
 		return err
 	}

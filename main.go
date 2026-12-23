@@ -34,18 +34,20 @@ const usageText = `volent: run AI agents in a sealed volary, hosted by VOLENT.
 Legacy: run the volary on this computer (--local): volent help --local
 `
 
-const localUsageText = `Legacy: run the volary on this computer (downloads an image; needs QEMU)
+const localUsageText = `Legacy: run the volary on this computer (needs QEMU; no sign-in needed)
 
-  volent setup                 first run: fetch the image, start it, link your account
-  volent up                    verify the signed image and start the volary
+  volent setup --local         first run: fetch the image, start it, offer to link
+  volent up --local            fetch the signed image if needed, verify it, start the volary
   volent down                  stop it and throw its scratch disk away
   volent status --local        is it running, and what it says
   volent logs [-n N]           the volary's console log
-  volent fetch                 download the public preview image
+  volent fetch                 get the current signed image through your account service
   volent verify                verify the image only; start nothing
   volent link                  see and control it from your free account
   volent unlink                stop connecting this machine to your account
   volent link-agent            the background connection link starts (not for typing)
+
+  "volent local <command>" works too, e.g. volent local up.
 `
 
 var version = "0.2.0"
@@ -57,6 +59,12 @@ func main() {
 		return
 	}
 	cmd, rest := args[0], args[1:]
+	if cmd == "local" && len(rest) > 0 { // volent local up == volent up --local
+		cmd, rest = rest[0], append(rest[1:], "--local")
+		if cmd == "logs" || cmd == "down" || cmd == "fetch" || cmd == "verify" || cmd == "link" || cmd == "unlink" {
+			rest = rest[:len(rest)-1]
+		}
+	}
 	var err error
 	switch cmd {
 	case "setup":

@@ -126,11 +126,12 @@ fi
 printf '\n'
 if [ -n "${VOLENT_LOCAL:-}" ]; then first=setup; else first=login; fi
 if [ -n "${VOLENT_NO_SETUP:-}" ]; then
-  say "Done. Start with: volent $first"
+  if [ "$first" = setup ]; then say "Done. Start with: volent setup --local"; else say "Done. Sign in (free) with: volent login"; fi
 elif has_tty; then
-  exec "$LIB/volent" "$first" </dev/tty
+  if [ "$first" = setup ]; then exec "$LIB/volent" setup --local </dev/tty; fi
+  exec "$LIB/volent" login </dev/tty
 elif [ "$first" = login ]; then
   say "Done. Sign in (free) with: volent login"
 else
-  exec "$LIB/volent" setup
+  exec "$LIB/volent" setup --local
 fi

@@ -235,6 +235,7 @@ func cmdUp(args []string) error {
 			}
 			o.image = args[i+1]
 			i++
+		case "--local": // the legacy local volary is what "up" runs
 		default:
 			return fmt.Errorf("up: unknown option %s", args[i])
 		}
@@ -267,10 +268,10 @@ func up(o upOpts) error {
 	man, err := findManifest(where)
 	if err != nil {
 		if o.image != "" || o.noFetch {
-			return fmt.Errorf("no VOLENT image at %s (volent fetch gets the public preview)", where)
+			return fmt.Errorf("no VOLENT image at %s (volent fetch gets the current one)", where)
 		}
-		wait("no image here yet; fetching the public preview (about 65 MB, verified before use)")
-		if man, err = fetchPreview(); err != nil {
+		wait("no image here yet; fetching it (about 65 MB, verified before use)")
+		if man, err = fetchImage(); err != nil {
 			return err
 		}
 	}
@@ -384,7 +385,7 @@ func up(o upOpts) error {
 	}
 	ok("VOLENT is up -- healthy after %s", time.Since(t0).Round(time.Second))
 	if img.DevKeys() {
-		warn("public preview, signed with DEVELOPMENT keys: for trying VOLENT, not production")
+		warn("preview image, signed with DEVELOPMENT keys: for trying VOLENT, not production")
 	}
 	fmt.Println()
 	table([][2]string{
@@ -393,6 +394,9 @@ func up(o upOpts) error {
 		{"stop", "volent down"},
 	})
 	fmt.Println()
+	if !linked() && !o.quiet {
+		fmt.Printf("  %s\n\n", dim("Link to your account to see it in Control: volent link"))
+	}
 	return nil
 }
 
