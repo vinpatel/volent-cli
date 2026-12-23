@@ -1,10 +1,24 @@
 # volent
 
-**Let AI agents do real work on your computer without putting your files or accounts at risk. Free on your own machine.**
+VOLENT runs AI agents in a sealed VM where nothing leaves except to sites you allowed, risky steps wait for a person's OK, and every run ends with a signed record you can verify. Free on your own machine, no sign-up; hosted for teams from $29/month.
 
-`volent` runs VOLENT on your Mac or Linux PC, as you. VOLENT is a sealed virtual machine for AI agents:
-they work inside a locked box, can't send anything to a site you haven't allowed, wait for your OK
-before risky steps like payments, and leave a record of every run you can check.
+## What you get
+
+- **A sealed VM on your Mac or Linux PC.** Agents work inside it, and the only way out is a gate that refuses every site you haven't allowed.
+- **A person's OK before risky steps.** Actions you mark as risky, such as payments, wait until someone approves them.
+- **A signed record of every run.** Each run ends with a record anyone can verify offline. The image itself is signature-checked before every start.
+
+## Quick start
+
+```sh
+curl -fsSL https://github.com/vinpatel/volent-cli/releases/latest/download/install.sh | sh
+volent up
+```
+
+The installer sets everything up the first time; after that, `volent up` starts it and `volent down` stops it.
+
+Learn more at [volent.dev](https://volent.dev). Proof: every run is signed; see [volent.dev](https://volent.dev/benchmarks/).
+Hosted for teams: [volent.dev/pricing](https://volent.dev/pricing/).
 
 ## Install
 
