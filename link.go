@@ -350,7 +350,7 @@ func cmdSetup(args []string) error {
 		startAgent()
 	}
 	fmt.Println()
-	fmt.Printf("  %s\n", dim("Free on your own machine. Want it on even when this computer is off?"))
-	fmt.Printf("  %s\n\n", dim("We can host it for you: https://volent.dev/pricing/"))
+	fmt.Printf("  %s\n", dim("Want it on even when this computer is off, with nothing to install?"))
+	fmt.Printf("  %s\n\n", dim("Sign in and VOLENT hosts it for you: volent login"))
 	return nil
 }
