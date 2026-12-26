@@ -23,6 +23,7 @@ type imageWorld struct {
 	disk      []byte
 	badSig    bool
 	blocked   bool
+	noOffer   bool     // Control answers 404 (its image endpoint is not deployed yet)
 	ctlAuth   []string // Authorization seen by Control's file endpoint
 	blobAuth  []string // Authorization seen by the storage host
 	agents    []string
@@ -45,6 +46,10 @@ func newImageWorld(t *testing.T) *imageWorld {
 		w.mu.Unlock()
 		switch {
 		case r.URL.Path == "/api/images/stable":
+			if w.noOffer {
+				rw.WriteHeader(404)
+				return
+			}
 			if w.blocked {
 				rw.WriteHeader(403)
 				rw.Write([]byte(`{"error":"","code":"images_blocked"}`))

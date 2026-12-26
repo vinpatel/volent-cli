@@ -30,6 +30,7 @@ const usageText = `volent: run AI agents in a sealed volary, hosted by VOLENT.
   volent version
 
   Add --volary NAME to any command to pick a volary for that command only.
+  Add --local to send agents to the volary on this computer: free, no sign-in.
 
 Legacy: run the volary on this computer (--local): volent help --local
 `
@@ -43,6 +44,8 @@ const localUsageText = `Legacy: run the volary on this computer (needs QEMU; no 
   volent logs [-n N]           the volary's console log
   volent fetch                 get the current signed image through your account service
   volent verify                verify the image only; start nothing
+  volent agent apply|ls|run|rm ... --local   agents on it, with its own token
+  volent run logs <agent> --local            what one of them did
   volent link                  see and control it from your free account
   volent unlink                stop connecting this machine to your account
   volent link-agent            the background connection link starts (not for typing)

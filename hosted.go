@@ -291,7 +291,14 @@ func legacyLine() {
 
 func cmdUse(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: volent use <volary>   (volent status lists them)")
+		return errors.New("usage: volent use <volary>   (volent status lists them; \"local\" is the one on this computer)")
+	}
+	if args[0] == localVolary { // no account needed
+		if err := writeCfg("volary", localVolary); err != nil {
+			return err
+		}
+		ok("using the volary on this computer from now on")
+		return nil
 	}
 	c, err := newClient()
 	if err != nil {
@@ -321,8 +328,21 @@ func readAccountOrg() string {
 }
 
 // target is the client and the volary a command acts on.
+// The volary on this computer needs no account: when it is asked for (--local,
+// --volary local, volent use local), or when nothing is signed in and one runs
+// here, the command goes to it with its own API token and never to the
+// account code.
 func target(args []string) (*client, string, []string, error) {
 	flag, rest := takeVolary(args)
+	rest, localFlag := takeLocal(rest)
+	if wantsLocal(flag, localFlag) {
+		c, err := newLocalClient()
+		return c, localVolary, rest, err
+	}
+	if flag == "" && localRunning() && !signedIn() {
+		c, err := newLocalClient()
+		return c, localVolary, rest, err
+	}
 	c, err := newClient()
 	if err != nil {
 		return nil, "", nil, err
@@ -362,7 +382,7 @@ const agentUsage = `usage:
   volent agent stop <name>                      take it off the volary, keep its definition
   volent agent start <name>                     put a stopped agent back
   volent agent rm <name>                        remove it and forget it
-  (add --volary NAME to pick a volary)`
+  (add --volary NAME to pick a volary; --local for the one on this computer, no account)`
 
 func cmdHostedAgent(args []string) error {
 	c, v, rest, err := target(args)
@@ -417,7 +437,26 @@ func cmdHostedAgent(args []string) error {
 			return fmt.Errorf("%s is not an agent file (JSON with name, instructions, model, tools)", file)
 		}
 		p := vpath(v, "/agents")
-		if replace {
+		if c.local {
+			// The volary's own API takes manifest YAML; Control would make it.
+			y, name, err := localManifest(raw)
+			if err != nil {
+				return fmt.Errorf("the agent was not accepted:\n  %v", err)
+			}
+			raw, probe["name"] = y, name
+		}
+		if replace && c.local {
+			// The local volary updates by name+manifest; a changed manifest
+			// under a live name is replaced by removing the old one first.
+			if name, _ := probe["name"].(string); name != "" {
+				if _, err := c.do("DELETE", vpath(v, "/agents/"+seg(name)), nil); err != nil {
+					var ae *apiError
+					if !errors.As(err, &ae) || ae.Status != 404 {
+						return err
+					}
+				}
+			}
+		} else if replace {
 			p += "?replace=true"
 		}
 		if _, err := c.do("POST", p, raw); err != nil {
@@ -458,6 +497,9 @@ func cmdHostedAgent(args []string) error {
 					i++
 				}
 			}
+			if c.local && len(body) > 0 {
+				return errLocalOnlyHosted("run --input")
+			}
 			b, err := c.do("POST", vpath(v, "/agents/"+seg(name)+"/run"), body)
 			if err != nil {
 				return err
@@ -476,13 +518,20 @@ func cmdHostedAgent(args []string) error {
 }
 
 func invalidErr(ae *apiError) error {
+	type fieldErr struct {
+		Field   string `json:"field"`
+		Message string `json:"message"`
+	}
 	var p struct {
-		Errors []struct {
-			Field   string `json:"field"`
-			Message string `json:"message"`
-		} `json:"errors"`
+		Errors  []fieldErr `json:"errors"`
+		Details struct {
+			Errors []fieldErr `json:"errors"` // the local volary's problem document
+		} `json:"details"`
 	}
 	json.Unmarshal(ae.Body, &p)
+	if len(p.Errors) == 0 {
+		p.Errors = p.Details.Errors
+	}
 	lines := []string{"the agent was not accepted:"}
 	for _, e := range p.Errors {
 		lines = append(lines, "  "+e.Field+": "+e.Message)

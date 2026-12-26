@@ -89,6 +89,7 @@ type account struct {
 }
 
 func loadAccount() *account {
+	accountHook()
 	tok := readCfg("token")
 	ctl := readCfg("control")
 	if tok == "" || ctl == "" {
@@ -166,9 +167,15 @@ var apic = &http.Client{
 type client struct {
 	base  string
 	token string
+	local bool // the volary on this computer, with its own API token; no account
 }
 
+// accountHook runs whenever account code is entered (tests use it to prove
+// the local path never reaches the account).
+var accountHook = func() {}
+
 func newClient() (*client, error) {
+	accountHook()
 	a := loadAccount()
 	if a == nil {
 		return nil, errSignedOut
@@ -199,6 +206,13 @@ func (c *client) do(method, path string, body any) ([]byte, error) {
 		}
 		rd, ctype = bytes.NewReader(js), "application/json"
 	}
+	if c.local {
+		lp, err := localPath(method, path)
+		if err != nil {
+			return nil, err
+		}
+		path = lp
+	}
 	req, err := http.NewRequest(method, c.base+path, rd)
 	if err != nil {
 		return nil, err
@@ -213,6 +227,9 @@ func (c *client) do(method, path string, body any) ([]byte, error) {
 	}
 	resp, err := apic.Do(req)
 	if err != nil {
+		if c.local {
+			return nil, errors.New("could not reach the volary on this computer (volent status --local)")
+		}
 		return nil, &apiError{Status: 0}
 	}
 	defer resp.Body.Close()
@@ -220,16 +237,27 @@ func (c *client) do(method, path string, body any) ([]byte, error) {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return out, nil
 	}
+	if resp.StatusCode == 401 && c.local {
+		return nil, errors.New("the volary on this computer refused its API token; restart it: volent down && volent up --local")
+	}
 	if resp.StatusCode == 401 && c.token != "" {
 		return nil, errSignedOut
 	}
 	e := &apiError{Status: resp.StatusCode, Body: out}
 	var p struct {
-		Error string `json:"error"`
-		Code  string `json:"code"`
+		Error  string `json:"error"`
+		Code   string `json:"code"`
+		Detail string `json:"detail"` // the volary's own problem documents
+		Title  string `json:"title"`
 	}
 	if json.Unmarshal(out, &p) == nil {
 		e.Msg, e.Code = p.Error, p.Code
+		if e.Msg == "" && c.local {
+			e.Msg = p.Detail
+			if e.Msg == "" {
+				e.Msg = p.Title
+			}
+		}
 	}
 	if resp.StatusCode == 429 && e.Msg == "" {
 		if ra := resp.Header.Get("Retry-After"); ra != "" {

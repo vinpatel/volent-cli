@@ -175,8 +175,8 @@ func askOffer(base, token string) (*imageOffer, error) {
 			return nil, err
 		case errors.As(err, &ae) && ae.Code == "images_blocked":
 			return nil, errors.New("image downloads are turned off for this account. Contact support, or use the hosted volaries: volent login")
-		case errors.As(err, &ae) && (ae.Status == 503 || ae.Status == 404):
-			return nil, errors.New("the VOLENT image is not available right now. Try again later, or use a hosted volary: volent login")
+		case errors.As(err, &ae) && (ae.Status == 503 || ae.Status == 404 || ae.Status == 0):
+			return nil, errNoOffer
 		}
 		return nil, err
 	}
@@ -187,8 +187,65 @@ func askOffer(base, token string) (*imageOffer, error) {
 	return &o, nil
 }
 
-// fetchImage gets the current signed image through Control into
-// <images>/current and returns the kept manifest's path.
+// previewURL is the public release that 0.1 downloaded from. It is asked only
+// when Control has no image to offer (404/503/unreachable), and it is trusted
+// no more than Control: the pointer only picks which manifest to ask for, the
+// manifest must verify against the pinned key, and every file must hash to
+// what that signed manifest says, by the very same code below.
+var previewURL = envOr("VOLENT_PREVIEW_URL", "https://github.com/vinpatel/omarchy-volent/releases/download/preview")
+
+// errNoOffer: the source has no image to offer right now (try the next one).
+var errNoOffer = errors.New("no image offered")
+
+// offerFromRelease reads the public release's pointer, manifest and signature
+// into an imageOffer whose files live next to them. Nothing in it is trusted.
+func offerFromRelease(base string) (*imageOffer, error) {
+	if !strings.HasPrefix(base, "https://") && !reControl.MatchString(strings.Join(strings.SplitN(base, "/", 4)[:3], "/")) {
+		return nil, errNoOffer
+	}
+	tmp, err := os.MkdirTemp("", "volent-offer-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	read := func(name string, max int64) (string, error) {
+		out := filepath.Join(tmp, "f")
+		if err := dl(base+"/"+name, "", out, max, false); err != nil {
+			return "", err
+		}
+		b, err := os.ReadFile(out)
+		return string(b), err
+	}
+	ptr, err := read("PREVIEW", 1024)
+	if err != nil {
+		return nil, errNoOffer
+	}
+	stem := strings.TrimSpace(strings.SplitN(ptr, "\n", 2)[0])
+	if !reName.MatchString(stem) {
+		return nil, errNoOffer
+	}
+	man, err := read(stem+".manifest", 65536)
+	if err != nil {
+		return nil, errNoOffer
+	}
+	sig, err := read(stem+".manifest.sig", 4096)
+	if err != nil {
+		return nil, errNoOffer
+	}
+	o := &imageOffer{Channel: "preview", Manifest: man, Signature: sig}
+	for _, ext := range []string{".slim.json", ".slim.gz", ".qcow2"} {
+		o.Files = append(o.Files, struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+			Size int64  `json:"size"`
+		}{Name: stem + ext, URL: base + "/" + stem + ext})
+	}
+	return o, nil
+}
+
+// fetchImage gets the current signed image through Control (or, when Control
+// has none to offer, the public release) into <images>/current and returns
+// the kept manifest's path. Either way the same verification decides.
 func fetchImage() (string, error) {
 	base, token, err := imageSource()
 	if err != nil {
@@ -206,7 +263,15 @@ func fetchImage() (string, error) {
 
 	wait("asking your VOLENT account service for the current image...")
 	o, err := askOffer(base, token)
-	if err != nil {
+	fileBase := base + "/api/images/"
+	if errors.Is(err, errNoOffer) {
+		wait("not offered there yet; asking the public signed release (checked the same way)...")
+		ro, rerr := offerFromRelease(previewURL)
+		if rerr != nil {
+			return "", errors.New("no verified VOLENT image is available right now: your account service has none to offer yet and the public signed release could not be read. Nothing was downloaded or started. Try again later, or use a hosted volary: volent login")
+		}
+		o, token, fileBase = ro, "", previewURL+"/"
+	} else if err != nil {
 		return "", err
 	}
 	if len(o.Manifest) > 65536 || len(o.Signature) > 4096 {
@@ -258,7 +323,7 @@ func fetchImage() (string, error) {
 	// Only files the offer lists, from the offer's own address.
 	files := map[string]string{}
 	for _, f := range o.Files {
-		if reName.MatchString(f.Name) && strings.HasPrefix(f.URL, base+"/api/images/") {
+		if reName.MatchString(f.Name) && strings.HasPrefix(f.URL, fileBase) {
 			files[f.Name] = f.URL
 		}
 	}
