@@ -1,16 +1,17 @@
 #!/bin/sh
-# Install VOLENT on macOS or Linux, as you: no administrator rights needed
-# (on Linux, adding QEMU through your package manager is the one exception).
+# Install VOLENT on macOS or Linux, as you: no administrator rights needed.
 #
 #   curl -fsSL https://github.com/vinpatel/volent-cli/releases/latest/download/install.sh | sh
 #
 # It puts the volent program in ~/.local/lib/volent (with QEMU, on a Mac),
 # links it into ~/.local/bin, checks every download against SHA256SUMS from
-# the same HTTPS release, then runs `volent setup`. Remove everything with:
+# the same HTTPS release, then runs `volent login` (your volaries are hosted
+# by VOLENT; nothing else to install). Remove everything with:
 #   rm -rf ~/.local/lib/volent ~/.local/bin/volent
 #
 # VOLENT_VERSION=v0.1.0      install that release instead of the latest
-# VOLENT_NO_SETUP=1          install only; do not start VOLENT
+# VOLENT_NO_SETUP=1          install only; do not sign in or start anything
+# VOLENT_LOCAL=1             legacy: run the volary on this computer (QEMU), `volent setup`
 # VOLENT_NO_MODIFY_PATH=1    do not add ~/.local/bin to your shell profile
 set -eu
 
@@ -92,7 +93,7 @@ case ":$PATH:" in
     ;;
 esac
 
-if [ "$os" = linux ]; then
+if [ "$os" = linux ] && [ -n "${VOLENT_LOCAL:-}" ]; then
   if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     printf '\n'
     say "VOLENT needs QEMU and UEFI firmware from your package manager."
@@ -116,17 +117,21 @@ if [ "$os" = linux ]; then
   fi
 fi
 
-if [ "$os" = darwin ] && [ ! -x "$LIB/qemu/qemu-system-x86_64" ] && ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
+if [ "$os" = darwin ] && [ -n "${VOLENT_LOCAL:-}" ] && [ ! -x "$LIB/qemu/qemu-system-x86_64" ] && ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
   printf '\n'
   say "On an Intel Mac, VOLENT uses QEMU from Homebrew for now: brew install qemu"
   VOLENT_NO_SETUP=1
 fi
 
 printf '\n'
+if [ -n "${VOLENT_LOCAL:-}" ]; then first=setup; else first=login; fi
 if [ -n "${VOLENT_NO_SETUP:-}" ]; then
-  say "Done. Start it with: volent setup"
+  if [ "$first" = setup ]; then say "Done. Start with: volent setup --local"; else say "Done. Sign in (free) with: volent login"; fi
 elif has_tty; then
-  exec "$LIB/volent" setup </dev/tty
+  if [ "$first" = setup ]; then exec "$LIB/volent" setup --local </dev/tty; fi
+  exec "$LIB/volent" login </dev/tty
+elif [ "$first" = login ]; then
+  say "Done. Sign in (free) with: volent login"
 else
-  exec "$LIB/volent" setup
+  exec "$LIB/volent" setup --local
 fi

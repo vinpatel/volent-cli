@@ -1,6 +1,7 @@
-// volent runs a VOLENT volary on this machine, as you, and links it to your
-// free account at app.volent.dev. It is the same program on macOS, Windows and
-// Linux; only the hypervisor underneath changes.
+// volent steers your VOLENT volaries from a terminal: sign in, send agents,
+// approve what they ask, check their signed records. The volaries are hosted
+// by VOLENT. The older way, running a volary on this machine under QEMU,
+// stays available as the legacy commands (volent help --local).
 package main
 
 import (
@@ -9,24 +10,50 @@ import (
 	"strings"
 )
 
-const usageText = `volent: run a VOLENT volary on this machine, managed from any browser.
+const usageText = `volent: run AI agents in a sealed volary, hosted by VOLENT.
 
-  volent setup                 first run: fetch the image, start it, link your account
-  volent up                    verify the signed image and start the volary
-  volent down                  stop it and throw its scratch disk away
-  volent status                is it running, and what it says
-  volent logs [-n N]           the volary's console log
-  volent fetch                 download the public preview image
-  volent verify                verify the image only; start nothing
-  volent link                  see and control it from your free account
-  volent unlink                stop connecting this machine to your account
+  volent login                  sign in (free): opens your browser, no setup
+  volent logout                 sign out on this computer
+  volent status [--json]        your account, your volaries, approvals waiting
+  volent use <volary>           pick the volary the other commands act on
+
+  volent agent apply <agent.json> [--replace]
+  volent agent ls | run <name> [--input TEXT] | stop <name> | start <name> | rm <name>
+  volent run logs <agent> [-n N]      what an agent did, step by step
+  volent approvals                    what is waiting for your OK
+  volent approve <agent>              approve exactly what was shown
+  volent deny <agent>
+  volent record get [-o FILE]         fetch a fresh signed record, check it here
+  volent record verify FILE           check a saved record's signature
+  volent model show | set <provider> <model>   the key is asked for, never shown
+  volent volary start | stop
   volent version
 
-Free on your own machine. Want it on even when this computer is off? We can
-host it for you: https://volent.dev/pricing/
+  Add --volary NAME to any command to pick a volary for that command only.
+  Add --local to send agents to the volary on this computer: free, no sign-in.
+
+Legacy: run the volary on this computer (--local): volent help --local
 `
 
-var version = "0.1.0"
+const localUsageText = `Legacy: run the volary on this computer (needs QEMU; no sign-in needed)
+
+  volent setup --local         first run: fetch the image, start it, offer to link
+  volent up --local            fetch the signed image if needed, verify it, start the volary
+  volent down                  stop it and throw its scratch disk away
+  volent status --local        is it running, and what it says
+  volent logs [-n N]           the volary's console log
+  volent fetch                 get the current signed image through your account service
+  volent verify                verify the image only; start nothing
+  volent agent apply|ls|run|rm ... --local   agents on it, with its own token
+  volent run logs <agent> --local            what one of them did
+  volent link                  see and control it from your free account
+  volent unlink                stop connecting this machine to your account
+  volent link-agent            the background connection link starts (not for typing)
+
+  "volent local <command>" works too, e.g. volent local up.
+`
+
+var version = "0.2.0"
 
 func main() {
 	args := os.Args[1:]
@@ -35,6 +62,12 @@ func main() {
 		return
 	}
 	cmd, rest := args[0], args[1:]
+	if cmd == "local" && len(rest) > 0 { // volent local up == volent up --local
+		cmd, rest = rest[0], append(rest[1:], "--local")
+		if cmd == "logs" || cmd == "down" || cmd == "fetch" || cmd == "verify" || cmd == "link" || cmd == "unlink" {
+			rest = rest[:len(rest)-1]
+		}
+	}
 	var err error
 	switch cmd {
 	case "setup":
@@ -43,8 +76,38 @@ func main() {
 		err = cmdUp(rest)
 	case "down":
 		err = cmdDown(rest)
+	case "login":
+		err = cmdLogin(rest)
+	case "logout":
+		err = cmdLogout(rest)
 	case "status":
-		err = cmdStatus(rest)
+		err = cmdHostedStatus(rest)
+	case "use":
+		err = cmdUse(rest)
+	case "agent":
+		// With no words after it and no terminal, this is the login item that
+		// "volent link" installed in 0.1 (it runs "volent agent"): keep it working.
+		if len(rest) == 0 && !stdinTerminal() {
+			err = cmdAgent(rest)
+		} else {
+			err = cmdHostedAgent(rest)
+		}
+	case "link-agent":
+		err = cmdAgent(rest)
+	case "run":
+		err = cmdRun(rest)
+	case "approvals":
+		err = cmdApprovals(rest)
+	case "approve":
+		err = cmdDecide("approved", rest)
+	case "deny":
+		err = cmdDecide("rejected", rest)
+	case "record":
+		err = cmdRecord(rest)
+	case "model":
+		err = cmdModel(rest)
+	case "volary":
+		err = cmdVolary(rest)
 	case "logs":
 		err = cmdLogs(rest)
 	case "fetch":
@@ -55,12 +118,14 @@ func main() {
 		err = cmdLink(rest)
 	case "unlink":
 		err = cmdUnlink(rest)
-	case "agent":
-		err = cmdAgent(rest)
 	case "version", "--version", "-v":
 		fmt.Printf("volent %s\n", version)
 	case "help", "--help", "-h":
-		fmt.Print(usageText)
+		if len(rest) > 0 && (rest[0] == "--local" || rest[0] == "local") {
+			fmt.Print(localUsageText)
+		} else {
+			fmt.Print(usageText)
+		}
 	// Internal: run by QEMU or by volent itself, never by a person.
 	case "_imds":
 		err = runIMDS()
@@ -79,6 +144,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, msg)
 		os.Exit(1)
 	}
+}
+
+func stdinTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
 func say(format string, a ...any) { fmt.Printf("volent: "+format+"\n", a...) }

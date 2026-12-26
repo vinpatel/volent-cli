@@ -1,24 +1,10 @@
 # volent
 
-VOLENT runs AI agents in a sealed VM where nothing leaves except to sites you allowed, risky steps wait for a person's OK, and every run ends with a signed record you can verify. Free on your own machine, no sign-up; hosted for teams from $29/month.
+**Run AI agents in a sealed volary hosted by VOLENT, and steer them from your terminal. Free on your own machine, no sign-up; hosted for teams from $29/month.**
 
-## What you get
-
-- **A sealed VM on your Mac or Linux PC.** Agents work inside it, and the only way out is a gate that refuses every site you haven't allowed.
-- **A person's OK before risky steps.** Actions you mark as risky, such as payments, wait until someone approves them.
-- **A signed record of every run.** Each run ends with a record anyone can verify offline. The image itself is signature-checked before every start.
-
-## Quick start
-
-```sh
-curl -fsSL https://github.com/vinpatel/volent-cli/releases/latest/download/install.sh | sh
-volent up
-```
-
-The installer sets everything up the first time; after that, `volent up` starts it and `volent down` stops it.
-
-Learn more at [volent.dev](https://volent.dev). Proof: every run is signed; see [volent.dev](https://volent.dev/benchmarks/).
-Hosted for teams: [volent.dev/pricing](https://volent.dev/pricing/).
+A volary is a sealed virtual machine for AI agents: they work inside a locked box, can't send
+anything to a site you haven't allowed, wait for your OK before risky steps like payments, pick up
+where they stopped after a crash, and leave a signed record of every run that you can check.
 
 ## Install
 
@@ -26,41 +12,52 @@ Hosted for teams: [volent.dev/pricing](https://volent.dev/pricing/).
 curl -fsSL https://github.com/vinpatel/volent-cli/releases/latest/download/install.sh | sh
 ```
 
-That downloads 18 MB on an Apple Silicon Mac (the program plus QEMU) or 3 MB on Linux, checks it against
-`SHA256SUMS`, and runs `volent setup`, which downloads the 63 MB signed image, verifies it, and
-starts it. Nothing needs administrator rights, except adding QEMU through your package manager on
-Linux, which the installer asks about first.
-
-| Computer | How it runs | Status |
-|---|---|---|
-| Linux PC (x86_64) | KVM, full speed | tested: healthy in about 7 s |
-| Mac, Apple Silicon | emulation, QEMU included | tested: healthy in about 14 s; agents run slower than on a PC |
-| Mac, Intel | Hypervisor.framework, QEMU from Homebrew (`brew install qemu`) | not tested yet |
-| Linux, ARM | emulation, QEMU from your package manager | not tested yet |
-| Windows | | coming next |
+That downloads the `volent` program (about 3 MB; 18 MB on an Apple Silicon Mac, which also carries
+QEMU for the legacy local mode), checks it against `SHA256SUMS`, and runs
+`volent login`, which opens your browser to sign in (free). Nothing needs administrator rights.
 
 On Omarchy, use the [bar plugin](https://github.com/vinpatel/omarchy-volent) instead.
 
 ## Use
 
 ```
-volent setup     first run: fetch the image, start it, link your account
-volent up        verify the signed image and start it
-volent status    is it running, and what it says
-volent logs -n 50
-volent down      stop it and throw its scratch disk away
-volent link      see and control it from your free account (coming soon)
+volent login                         sign in (free)
+volent status                        your volaries, and what is waiting for you
+volent agent apply agent.json        send an agent to your volary
+volent agent run <name>              start a run
+volent run logs <name>               what it did, step by step
+volent approvals                     what is waiting for your OK
+volent approve <name> | deny <name>  decide, bound to exactly what was shown
+volent record get                    fetch a fresh signed record and check it here
+volent model set anthropic claude-sonnet-5-5   the key is asked for, never shown
 ```
+
+An agent file is JSON:
+
+```json
+{"name": "invoice-triage", "instructions": "Sort new invoices and post a summary.",
+ "provider": "anthropic", "model": "claude-sonnet-5-5", "use_loop": true,
+ "tools": [{"name": "post_slack", "method": "POST",
+            "url": "https://hooks.slack.com/services/...", "needs_approval": true}]}
+```
+
+## Legacy: run the volary on your own computer
+
+`volent setup --local` (or `volent up --local`) gets the signed image through your VOLENT account
+service, verifies it, and runs it here under QEMU (KVM on Linux, emulation on Apple Silicon with
+QEMU included). No sign-in is needed. `volent help --local` lists these commands.
 
 ## What it checks
 
 Every start verifies the image before it boots: the manifest's ed25519 signature against the
 VOLENT key built into `volent`, then the disk's sha256 against the signed manifest. A mismatch is
 refused and nothing boots. Downloads are HTTPS only, and an older image never replaces a newer one.
+`volent record verify`
+checks a volary's signed record the same way, here, without trusting the account service.
 The image you download is "slim": one of its two update slots, plus a small recipe to rebuild the
 other. The rebuilt disk must match the same signed sha256.
 
-The running VM keeps its control API on 127.0.0.1 only. Linking to your account (coming soon)
+The running VM keeps its control API on 127.0.0.1 only. Linking to your account (`volent link`)
 connects out from this machine; nothing connects in.
 
 ## Remove

@@ -79,6 +79,10 @@ func findQEMU() (string, string, error) {
 	return "", "", errors.New("QEMU is not installed")
 }
 
+// fwSysRoot is where the system firmware paths below are looked up (tests
+// point it at a fake tree).
+var fwSysRoot = "/"
+
 func findFirmware(qemu string) (code, vars string, err error) {
 	qd := filepath.Dir(qemu)
 	type pair struct{ code, vars string }
@@ -90,10 +94,16 @@ func findFirmware(qemu string) (code, vars string, err error) {
 	} {
 		cands = append(cands, pair{filepath.Join(d, "edk2-x86_64-code.fd"), filepath.Join(d, "edk2-i386-vars.fd")})
 	}
-	for _, d := range []string{"/usr/share/edk2/x64", "/usr/share/edk2-ovmf/x64", "/usr/share/OVMF"} {
-		cands = append(cands, pair{d + "/OVMF_CODE.4m.fd", d + "/OVMF_VARS.4m.fd"}, pair{d + "/OVMF_CODE.fd", d + "/OVMF_VARS.fd"})
+	sys := func(p string) string { return filepath.Join(fwSysRoot, p) }
+	// Arch, Fedora, openSUSE: OVMF_CODE.4m.fd; Debian 12+/Ubuntu 22.04+
+	// (package ovmf): OVMF_CODE_4M.fd with its OVMF_VARS_4M.fd pair.
+	for _, d := range []string{"/usr/share/edk2/x64", "/usr/share/edk2-ovmf/x64", "/usr/share/OVMF", "/usr/share/ovmf"} {
+		cands = append(cands,
+			pair{sys(d + "/OVMF_CODE.4m.fd"), sys(d + "/OVMF_VARS.4m.fd")},
+			pair{sys(d + "/OVMF_CODE_4M.fd"), sys(d + "/OVMF_VARS_4M.fd")},
+			pair{sys(d + "/OVMF_CODE.fd"), sys(d + "/OVMF_VARS.fd")})
 	}
-	cands = append(cands, pair{"/usr/share/qemu/edk2-x86_64-code.fd", "/usr/share/qemu/edk2-i386-vars.fd"})
+	cands = append(cands, pair{sys("/usr/share/qemu/edk2-x86_64-code.fd"), sys("/usr/share/qemu/edk2-i386-vars.fd")})
 	for _, c := range cands {
 		if _, err := os.Stat(c.code); err != nil {
 			continue
@@ -235,6 +245,7 @@ func cmdUp(args []string) error {
 			}
 			o.image = args[i+1]
 			i++
+		case "--local": // the legacy local volary is what "up" runs
 		default:
 			return fmt.Errorf("up: unknown option %s", args[i])
 		}
@@ -267,10 +278,10 @@ func up(o upOpts) error {
 	man, err := findManifest(where)
 	if err != nil {
 		if o.image != "" || o.noFetch {
-			return fmt.Errorf("no VOLENT image at %s (volent fetch gets the public preview)", where)
+			return fmt.Errorf("no VOLENT image at %s (volent fetch gets the current one)", where)
 		}
-		wait("no image here yet; fetching the public preview (about 65 MB, verified before use)")
-		if man, err = fetchPreview(); err != nil {
+		wait("no image here yet; fetching it (about 65 MB, verified before use)")
+		if man, err = fetchImage(); err != nil {
 			return err
 		}
 	}
@@ -384,7 +395,7 @@ func up(o upOpts) error {
 	}
 	ok("VOLENT is up -- healthy after %s", time.Since(t0).Round(time.Second))
 	if img.DevKeys() {
-		warn("public preview, signed with DEVELOPMENT keys: for trying VOLENT, not production")
+		warn("preview image, signed with DEVELOPMENT keys: for trying VOLENT, not production")
 	}
 	fmt.Println()
 	table([][2]string{
@@ -393,6 +404,9 @@ func up(o upOpts) error {
 		{"stop", "volent down"},
 	})
 	fmt.Println()
+	if !linked() && !o.quiet {
+		fmt.Printf("  %s\n\n", dim("Link to your account to see it in Control: volent link"))
+	}
 	return nil
 }
 
