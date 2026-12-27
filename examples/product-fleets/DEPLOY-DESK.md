@@ -22,8 +22,19 @@ Control's existing HTTPS service.
    COPY fleet-desk/products/ /app/desk/products/
    ```
 
+   For the AEOrank prospect scan, also install Node and the pinned CLI, and copy the gate preload:
+
+   ```dockerfile
+   RUN apt-get update -y && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/* \
+       && npm install --prefix /opt/aeorank-cli --omit=dev --no-audit --no-fund aeorank-cli@0.1.1
+   COPY fleet-desk/aeorank_gate.mjs /app/desk/
+   ```
+
+   `desk.json` then sets `"prospect_scanner": {"node": "node", "cli": "/opt/aeorank-cli/node_modules/aeorank-cli/dist/index.js"}`.
+   Without it every scan is recorded as failed and drafts carry no score line.
+
    `fleet-desk/` is filled by the release script from `examples/product-fleets/` at a pinned
-   commit (`desk/fleet_desk.py`, `products/*.json`) plus the `desk.json` that
+   commit (`desk/fleet_desk.py`, `desk/aeorank_gate.mjs`, `products/*.json`) plus the `desk.json` that
    `fleets-go-live.sh` writes, so the Control repo carries no example code.
 
 2. **Start script** (`/app/bin/start-with-desk`, new; becomes the image `CMD`): starts the desk

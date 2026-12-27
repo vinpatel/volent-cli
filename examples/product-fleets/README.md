@@ -67,6 +67,17 @@ volary (and so into the signed record) and into the desk's records.
 - **Lint.** Banned phrases (shared and per product, including "fully autonomous" and competitor
   names), and no number that is not a measured, dated fact. In a customer email the customer's own
   figures (from the usage feed or the billing system) are allowed too, and nothing else.
+- **A prospect's AEOrank score is measured, never estimated.** Before the outreach agent gets an
+  AEOrank prospect, the desk runs `aeorank-cli scan` (npm, pinned; `prospect_scanner` in
+  `desk.json`) on the prospect's site. It keeps the score and up to 3 failing checks as that
+  prospect's facts, each with the scan time and the CLI version. A draft may quote only those: any
+  other number is refused, a score claim must equal the recorded score, and if no scan succeeded
+  (not installed, site unreadable, home page not 200, no score) there is no score line at all, in
+  numbers or in words. The CLI runs with `desk/aeorank_gate.mjs`, which hands every `fetch()` to
+  the desk's egress gate and refuses any other connection. The gate allows only `GET`, `https` on
+  port 443, the website host written on the prospect's public source page (and its www/apex
+  twin), and hosts that resolve to public addresses only, and it re-checks every redirect hop. It
+  sends no cookies or credentials. Each scan has a request budget and a time limit.
 - **CAN-SPAM.** The desk writes the footer: the postal address, why the person gets the email, and
   a signed unsubscribe link, plus `List-Unsubscribe` and `List-Unsubscribe-Post` (RFC 8058
   one-click). While the postal address is still `POSTAL_ADDRESS_TODO` the desk refuses every

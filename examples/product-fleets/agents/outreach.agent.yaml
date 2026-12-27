@@ -2,6 +2,8 @@
 # profile and drafts one short first email. Drafting sends nothing: every draft waits in the desk's
 # outbox until Vin approves that exact email (for as long as it takes), and the sender agent sends
 # it after that. The desk refuses banned phrases and unmeasured numbers and adds the CAN-SPAM footer.
+# For AEOrank the desk scans the prospect's site before handing it out; a draft may quote only that
+# recorded score and those failing checks.
 apiVersion: volent/v1
 kind: Agent
 metadata:
@@ -23,6 +25,10 @@ spec:
        something specific the company says it does, one sentence of the story,
        at most one measured fact word for word, and one question asking if a
        short call is useful.
+       If next_to_write gives prospect_facts (AEOrank: the desk scanned the
+       prospect's site itself), you may add the score fact and the failing
+       checks, each word for word. If score_line starts with "none", say
+       nothing about the site's score and never estimate one.
     Rules: plain words; no number unless it is a measured fact as given; no
     competitor names; never say "fully autonomous"; no unsubscribe line (the
     desk adds it). If save_draft refuses, fix every problem it lists and call
@@ -31,10 +37,11 @@ spec:
   tools:
     - name: next_to_write
       kind: http
-      description: "The next new prospect to write to, with the story and the measured facts; or done."
+      description: "The next new prospect to write to, with the story, the measured facts and (AEOrank) the facts from the desk's scan of the prospect's site; or done."
       capability: fleet-desk
       request: {method: POST, url: "https://{{DESK_HOST}}/{{P}}/api/write/next"}
       auth: {secret: {{P}}_desk_token, header: Authorization, scheme: Bearer}
+      limits: {timeout_ms: 300000}
       parameters: {type: object, properties: {}}
     - name: read_profile
       kind: http

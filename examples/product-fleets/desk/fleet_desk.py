@@ -16,6 +16,13 @@ holds every rule a model must not be trusted with:
     is written on its source page (never guessed);
   - draft lint: banned phrases, and no number that is not a measured, dated
     fact (or, in a customer email, one of that customer's own figures);
+  - a prospect's own score (AEOrank): before an outreach draft, the desk runs
+    aeorank-cli on the prospect's public site and records the score and the 3
+    lowest failing checks as that prospect's facts, with the scan time and tool
+    version. A draft may quote only those. No successful scan, no score line.
+    The scan's every request goes through the desk's egress gate (GET only,
+    https, only the prospect's own host as written on its public source page,
+    no private addresses); the CLI opens no connection of its own;
   - the CAN-SPAM footer (postal address, why you get this, signed unsubscribe
     link, List-Unsubscribe one-click), and no draft while the postal address is
     still the placeholder POSTAL_ADDRESS_TODO;
@@ -57,12 +64,17 @@ import hashlib
 import hmac
 import html
 import io
+import ipaddress
 import json
 import os
 import re
 import secrets
+import shutil
+import socket
 import ssl
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -82,6 +94,13 @@ OUTREACH = ("first", "followup")
 CUSTOMER = ("onboarding", "report", "renewal")
 KINDS = OUTREACH + CUSTOMER + ("support", "post")
 PLACEHOLDER_POSTAL = "POSTAL_ADDRESS_TODO"
+# A score claim in a draft: "47/100", "47 out of 100", "scored 47", "score of 47", "47 points".
+SCORE_CLAIM = re.compile(r"(?<![\w.])(\d+)\s*(?:/\s*100\b|out of 100\b|points?\b)"
+                         r"|\bscor(?:e|ed|es|ing)\b[^.\d\n]{0,24}?(?<![\w.])(\d+)", re.I)
+# Talk about the prospect's own score, with or without a number (an estimate in words is still an estimate).
+SCORE_TALK = re.compile(r"\b(?:your|its|their|site'?s|website'?s)\s+(?:aeorank\s+|aeo\s+)?(?:score|grade|rating)\b|\bscored\b", re.I)
+SCAN_BODY_CAP = 2_000_000
+SCAN_MAX_REDIRECTS = 5
 FIELDS = ["id", "name", "website", "contact_email", "contact_url", "source_url", "segment", "country",
           "status", "first_sent_at", "followup_sent_at", "replied_at", "meeting_asked", "suppressed_at",
           "suppressed_why", "created_at"]
@@ -289,6 +308,67 @@ class Product:
         if EMAIL.search(body) and kind != "support":
             p.append("no email addresses in the body: the desk adds every address")
         return p
+
+    # --- prospect scan (AEOrank): the desk measures, a model may only quote what was measured
+    def scan_conf(self):
+        return self.c.get("prospect_scan")
+
+    def scan_facts(self, p):
+        sc = (p or {}).get("scan") or {}
+        return sc.get("facts", []) if sc.get("status") == "ok" else []
+
+    def score_problems(self, p, subject, body):
+        """A score claim must be the recorded score, and with no successful scan there is none to claim."""
+        if not self.scan_conf():
+            return []
+        text = subject + "\n" + body
+        claims = [a or b for a, b in SCORE_CLAIM.findall(text)]
+        sc = (p or {}).get("scan") or {}
+        if sc.get("status") != "ok":
+            if claims or SCORE_TALK.search(text):
+                return ["no AEOrank scan of this prospect succeeded: leave the score out (never estimate one)"]
+            return []
+        return ["score %s is not this prospect's measured AEOrank score (%d/100)" % (n, sc["score"])
+                for n in claims if int(n) != int(sc["score"])]
+
+    def _next_new(self):
+        for p in self._ordered("prospects"):
+            if p["status"] == "new" and not self.desk.outreach_suppressed(p["contact_email"]):
+                return p
+        return None
+
+    def scan_job(self):
+        """The prospect next_write hands out next, if it still needs its scan (marked so only one scan runs)."""
+        conf = self.scan_conf()
+        p = self._next_new() if conf else None
+        if not p:
+            return None
+        sc = p.get("scan") or {}
+        stale = sc.get("status") == "running" and self.now() - sc.get("started", 0) > 2 * int(conf.get("timeout_s", 240))
+        if sc and not stale:
+            return None
+        p["scan"] = {"status": "running", "started": self.now()}
+        return dict(p)
+
+    def record_scan(self, pid, rec):
+        self.s["prospects"][pid]["scan"] = rec
+        self.st.event("prospect_scanned", id=pid, status=rec["status"], score=rec.get("score"),
+                      tool_version=rec.get("tool_version"), error=rec.get("error"))
+
+    def prepare_write(self, lock):
+        """Before the outreach agent gets a prospect: scan its site (outside the lock; a scan takes minutes)."""
+        with lock:
+            job = self.scan_job()
+            self.st.save()
+        if not job:
+            return
+        try:
+            rec = self.desk.run_prospect_scan(self, job)
+        except Exception as e:                      # never leave a prospect "running", never guess a score
+            rec = {"status": "failed", "tool": "aeorank-cli", "error": "scan error: %s" % str(e)[:200], "scanned_at": iso(self.now())}
+        with lock:
+            self.record_scan(job["id"], rec)
+            self.st.save()
 
     def suppressed(self, email):
         return (email or "").lower() in self.s["suppressed"]
@@ -510,13 +590,19 @@ class Product:
         return 201, {"saved": True, "prospect_id": pid}
 
     def next_write(self):
-        for p in self._ordered("prospects"):
-            if p["status"] == "new" and not self.desk.outreach_suppressed(p["contact_email"]):
-                slug = urllib.parse.urlsplit(p["source_url"]).path.rstrip("/").rsplit("/", 1)[-1]
-                return 200, {"prospect_id": p["id"], "company": p["name"], "slug": slug, "segment": p["segment"],
-                             "story": self.c["story"], "facts": [f["text"] for f in self.facts()],
-                             "fact": self.facts()[0]["text"] if self.facts() else ""}
-        return 200, {"done": True}
+        p = self._next_new()
+        if not p:
+            return 200, {"done": True}
+        slug = urllib.parse.urlsplit(p["source_url"]).path.rstrip("/").rsplit("/", 1)[-1]
+        d = {"prospect_id": p["id"], "company": p["name"], "slug": slug, "segment": p["segment"],
+             "story": self.c["story"], "facts": [f["text"] for f in self.facts()],
+             "fact": self.facts()[0]["text"] if self.facts() else ""}
+        if self.scan_conf():
+            pf = self.scan_facts(p)
+            d["prospect_facts"] = [f["text"] for f in pf]
+            d["score_line"] = ("allowed: quote the score fact word for word, never another number" if pf else
+                               "none: no AEOrank scan of this site succeeded, so say nothing about its score")
+        return 200, d
 
     def followup_due(self, p):
         return (p["status"] == "sent" and p.get("first_sent_at") and not p.get("replied_at") and not p.get("suppressed_at")
@@ -626,7 +712,8 @@ class Product:
             p = self.s["prospects"].get(a.get("prospect_id", ""))
             if not p:
                 return 404, {"error": "unknown_prospect"}
-            problems = self.lint(subject, body, kind)
+            problems = self.lint(subject, body, kind, [f["value"] for f in self.scan_facts(p)])
+            problems += self.score_problems(p, subject, body)
             if problems:
                 self.st.event("draft_refused", kind=kind, problems=problems)
                 return 422, {"error": "draft_refused", "problems": problems}
@@ -1008,6 +1095,234 @@ class Desk:
         req = urllib.request.Request(url, headers={"User-Agent": "volent-fleet-desk/1 (source check)"})
         with urllib.request.build_opener(SameHost).open(req, timeout=20) as r:
             return r.read(2_000_000).decode("utf-8", "replace")
+
+    # --- the prospect scan's egress gate. aeorank-cli runs with aeorank_gate.mjs, which hands every
+    # fetch() to scan_gate_fetch and refuses every other connection. Rules, checked on each request
+    # and each redirect hop: GET only, no request body, https on port 443, no user or password in the
+    # URL, the host is the prospect's own (its website host as written on its public source page, or
+    # that host's www/apex twin), and every address it resolves to is public. No cookies or
+    # credentials are sent. A scan has a request budget and a time limit.
+    def _rewrite(self, url):
+        for pre, local in self.c.get("source_rewrite", {}).items():   # test only
+            if url.startswith(pre):
+                return local + url[len(pre):]
+        return None
+
+    def public_host(self, host):
+        try:
+            ipaddress.ip_address(host.strip("[]"))
+            return False                                                # an IP literal is not a prospect's site
+        except ValueError:
+            pass
+        try:
+            infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+        except OSError:
+            return False
+        return bool(infos) and all(ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
+
+    def scan_url_problem(self, url, hosts):
+        try:
+            u = urllib.parse.urlsplit(url)
+            port = u.port
+        except ValueError:
+            return "bad URL"
+        host = (u.hostname or "").lower().rstrip(".")
+        if u.scheme != "https":
+            return "not https"
+        if u.username or u.password:
+            return "credentials in the URL"
+        if port not in (None, 443):
+            return "port %s is not allowed" % port
+        if host not in hosts:
+            return "host %s is not the prospect's own site" % host
+        if self._rewrite(url) is None and not self.public_host(host):
+            return "host %s does not resolve to public addresses only" % host
+        return None
+
+    def scan_target(self, p):
+        """The URL to scan and the hosts the scan may reach. The website must be https, and its host
+        must be written on the prospect's public source page (so a model cannot point the scan elsewhere)."""
+        u = urllib.parse.urlsplit(p.get("website") or "")
+        host = (u.hostname or "").lower().rstrip(".")
+        if u.scheme != "https" or not host:
+            raise ValueError("the prospect's website is not an https URL")
+        twin = host[4:] if host.startswith("www.") else "www." + host
+        page = html.unescape(urllib.parse.unquote(self.fetch_source(p["source_url"]))).lower()
+        on_page = set(re.findall(r"https?://([a-z0-9.-]+)", page))
+        if host not in on_page and twin not in on_page:
+            raise ValueError("the website's host is not written on the prospect's source page")
+        return "https://%s/" % host, {host, twin}
+
+    def _scan_get(self, url, ua):
+        target = self._rewrite(url) or url
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None                                             # the gate follows redirects itself
+
+        req = urllib.request.Request(target, method="GET", headers={
+            "User-Agent": re.sub(r"[^\x20-\x7e]", "", ua)[:120] or "volent-fleet-desk/1 (aeorank scan)", "Accept": "*/*"})
+        try:
+            r = urllib.request.build_opener(NoRedirect).open(req, timeout=30)
+        except urllib.error.HTTPError as e:
+            r = e
+        with r:
+            body = r.read(SCAN_BODY_CAP)
+            return r.status if hasattr(r, "status") else r.code, {k.lower(): v for k, v in r.headers.items()}, body
+
+    def scan_gate_fetch(self, req, hosts, budget, log):
+        url, ua = str(req.get("url", "")), str(req.get("user_agent", ""))
+        asked = url
+        if str(req.get("method", "GET")).upper() != "GET" or req.get("has_body"):
+            log.append(("refused", req.get("method"), url, "only GET is allowed"))
+            return {"error": "refused by the desk: only GET is allowed"}
+        for _ in range(SCAN_MAX_REDIRECTS + 1):
+            why = self.scan_url_problem(url, hosts)
+            if why:
+                log.append(("refused", "GET", url, why))
+                return {"error": "refused by the desk: " + why}
+            with budget["lock"]:
+                budget["left"] -= 1
+                if budget["left"] < 0:
+                    log.append(("refused", "GET", url, "request budget used up"))
+                    return {"error": "refused by the desk: request budget used up"}
+            try:
+                status, headers, body = self._scan_get(url, ua)
+            except (urllib.error.URLError, OSError, ValueError) as e:
+                log.append(("failed", "GET", url, str(e)[:120]))
+                return {"error": str(e)[:200]}
+            log.append(("ok", "GET", url, status))
+            loc = headers.get("location")
+            if req.get("redirect", "follow") == "follow" and status in (301, 302, 303, 307, 308) and loc:
+                url = urllib.parse.urljoin(url, loc)
+                continue
+            log.append(("served", "GET", asked, status))
+            headers = {k: v for k, v in headers.items() if k not in ("set-cookie", "transfer-encoding", "content-encoding", "content-length")}
+            return {"status": status, "headers": headers, "url": url, "body_b64": base64.b64encode(body).decode()}
+        log.append(("refused", "GET", url, "too many redirects"))
+        return {"error": "refused by the desk: too many redirects"}
+
+    def _serve_gate(self, sock, hosts, budget, log):
+        wlock = threading.Lock()
+
+        def one(line):
+            try:
+                req = json.loads(line)
+                out = dict(self.scan_gate_fetch(req, hosts, budget, log), id=req.get("id"))
+            except (ValueError, AttributeError):
+                return
+            data = (json.dumps(out) + "\n").encode()
+            with wlock:
+                try:
+                    sock.sendall(data)
+                except OSError:
+                    pass
+
+        f = sock.makefile("rb")
+        try:
+            for line in f:
+                threading.Thread(target=one, args=(line,), daemon=True).start()
+        except (OSError, ValueError):
+            pass
+
+    @staticmethod
+    def cli_version(cli):
+        try:
+            pkg = json.load(open(os.path.join(os.path.dirname(os.path.dirname(cli)), "package.json")))
+            return pkg["version"] if pkg.get("name") == "aeorank-cli" else ""
+        except (OSError, ValueError, KeyError):
+            return ""
+
+    def run_prospect_scan(self, prod, p):
+        """Run aeorank-cli on the prospect's site through the gate. Returns the record to keep: either
+        status ok with the score and up to 3 failing checks as facts, or status failed (no score)."""
+        conf, sc = prod.scan_conf(), self.c.get("prospect_scanner") or {}
+        cli = sc.get("cli", "")
+        node = shutil.which(sc.get("node", "node"))
+        version = self.cli_version(cli) if cli else ""
+
+        def failed(why, **kw):
+            return dict(status="failed", tool="aeorank-cli", tool_version=version, error=why[:300],
+                        scanned_at=iso(self.clock.now()), **kw)
+
+        if not cli or not os.path.isfile(cli) or not node or not version:
+            return failed("aeorank-cli is not installed on the desk host (prospect_scanner in desk.json)")
+        try:
+            url, hosts = self.scan_target(p)
+        except ValueError as e:
+            return failed(str(e))
+        except (urllib.error.URLError, OSError) as e:
+            return failed("source page unreadable: %s" % str(e)[:150])
+        why = self.scan_url_problem(url, hosts)
+        if why:
+            return failed(why, url=url)
+        timeout = int(conf.get("timeout_s", 240))
+        max_pages = int(conf.get("max_pages", 20))
+        budget = {"left": int(conf.get("max_requests", max_pages * 3 + 20)), "lock": threading.Lock()}
+        log = []
+        ours, theirs = socket.socketpair()
+        work = tempfile.mkdtemp(prefix="aeorank-scan-")
+        gate = urllib.parse.urljoin("file:", urllib.request.pathname2url(os.path.join(os.path.dirname(os.path.abspath(__file__)), "aeorank_gate.mjs")))
+        cmd = [node, "--import", gate, cli, "scan", url, "--format", "json", "--no-files", "--max-pages", str(max_pages)]
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": work, "NO_COLOR": "1", "FLEET_SCAN_GATE_FD": str(theirs.fileno())}
+        started = self.clock.now()
+        try:
+            proc = subprocess.Popen(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, pass_fds=(theirs.fileno(),))
+            theirs.close()
+            t = threading.Thread(target=self._serve_gate, args=(ours, hosts, budget, log), daemon=True)
+            t.start()
+            try:
+                out, err = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                return failed("scan timed out after %ds" % timeout, url=url)
+        finally:
+            for s_ in (ours, theirs):
+                try:
+                    s_.close()
+                except OSError:
+                    pass
+            shutil.rmtree(work, ignore_errors=True)
+        try:
+            doc = json.loads(out.decode("utf-8", "replace"))
+        except ValueError:
+            return failed("scanner gave no JSON (exit %s): %s" % (proc.returncode, err.decode("utf-8", "replace")[-150:]), url=url)
+        if proc.returncode != 0 or not isinstance(doc, dict) or doc.get("error"):
+            why = (doc.get("error") if isinstance(doc, dict) else "") or "exit %s" % proc.returncode
+            return failed("scanner error: %s" % str(why)[:200], url=url)
+        return self.scan_result(doc, log, url, version, started)
+
+    def scan_result(self, doc, log, url, version, started):
+        """Turn aeorank-cli's JSON into the record the desk keeps. Only what the scan measured becomes a fact."""
+        def failed(why):
+            return dict(status="failed", tool="aeorank-cli", tool_version=version, error=why, url=url, scanned_at=iso(self.clock.now()))
+
+        refused = [x for x in log if x[0] == "refused"]
+        score, dims, pages = doc.get("score"), doc.get("dimensions"), doc.get("pagesScanned", 0)
+        home_ok = any(x[0] == "served" and x[2] in (url, url.rstrip("/")) and x[3] == 200 for x in log)
+        if isinstance(score, bool) or not isinstance(score, int) or not 0 <= score <= 100 or not isinstance(dims, list) or not dims:
+            return failed("scanner output has no score")
+        if not home_ok or not pages:
+            return failed("the site's home page could not be read, so its score is not real")
+        weight = {"high": 3, "medium": 2, "low": 1}
+
+        def rank(d):
+            w = d.get("weightPct", d.get("weight", 0))
+            return (d.get("score", 0) / float(d.get("maxScore") or 10), -(weight.get(w, 0) if isinstance(w, str) else float(w or 0)))
+
+        failing = sorted((d for d in dims if d.get("status") == "fail" and d.get("name")), key=rank)[:3]
+        done = self.clock.now()
+        measured = "%s, aeorank-cli %s scan of %s (%d pages)" % (iso(done), version, url, pages)
+        facts = [{"kind": "score", "text": "Your site scored %d/100 in an AEOrank scan" % score, "value": "%d/100" % score, "measured": measured}]
+        facts += [{"kind": "failing_check", "id": d.get("id", ""), "text": "Failing AEOrank check on your site: %s" % d["name"],
+                   "value": d["name"], "measured": measured} for d in failing]
+        return {"status": "ok", "tool": "aeorank-cli", "tool_version": version, "url": url, "scanned_at": iso(done),
+                "started_at": iso(started), "score": score, "grade": doc.get("grade", ""), "pages": pages,
+                "failing_checks": [{"id": d.get("id", ""), "name": d["name"], "score": d.get("score"), "max": d.get("maxScore")} for d in failing],
+                "requests": sum(1 for x in log if x[0] == "ok"), "refused_requests": len(refused),
+                "refused_sample": [[x[2], x[3]] for x in refused[:5]], "facts": facts}
 
     def resend(self, email, idem, tags=None):
         key = self.env.get("FLEET_DESK_RESEND_KEY")
@@ -1394,6 +1709,8 @@ def make_handler(desk, test_clock):
                 a = json.loads(raw or b"{}")
             except ValueError:
                 return self.reply(400, {"error": "bad_json"})
+            if route == "write/next":
+                p.prepare_write(LOCK)
             routes = {"prospects": lambda: p.add_prospect(a), "write/next": p.next_write, "draft": lambda: p.save_draft(a),
                       "followup/next": p.next_followup, "onboarding/next": p.next_onboarding,
                       "report/next": p.next_report, "marketing/next": p.next_marketing, "post": lambda: p.save_post(a),

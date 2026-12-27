@@ -30,6 +30,7 @@
   "per_day": 10
  },
  "outreach": {"followup_after_days": 4},
+ "prospect_scan": {"_comment": "Before an outreach draft the desk runs aeorank-cli (desk.json prospect_scanner) on the prospect's site through its egress gate: GET only, https, only the website host written on the prospect's public source page (and its www/apex twin), public addresses only. It records the score and up to 3 failing checks as that prospect's facts, with the scan time and CLI version. Drafts may quote only those; with no successful scan there is no score line.", "tool": "aeorank-cli", "max_pages": 20, "max_requests": 80, "timeout_s": 240},
  "marketing": {
   "posts_per_day": 1,
   "channels": ["x", "linkedin", "blog"],
