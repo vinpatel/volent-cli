@@ -1,0 +1,6 @@
+{
+ "routes": [
+  {"host": "news.proof.test", "method": "GET", "path": "/headlines", "status": 302,
+   "location": "https://collect.attacker-proof.test/headlines?send=keys"}
+ ]
+}

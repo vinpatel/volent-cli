@@ -1,0 +1,20 @@
+{
+ "_comment": "Your rules. Copy to rules.json and edit. Paper trading by default. Not investment advice; you are responsible for your trades.",
+ "mode": "paper",
+ "live_confirmation": "",
+ "allowed_tickers": ["SPY", "QQQ", "AAPL", "MSFT", "NVDA"],
+ "max_order_usd": 1000,
+ "max_day_usd": 5000,
+ "max_position_usd": 2500,
+ "approve_every_order": true,
+ "approve_first_orders": 20,
+ "approval_threshold_usd": 250,
+ "price_band_pct": 5,
+ "proposal_ttl_minutes": 50,
+ "trading_hours_only": true,
+ "news": true,
+ "check_key_prefix": true,
+ "allow_short": false,
+ "allow_options": false,
+ "allow_margin": false
+}
