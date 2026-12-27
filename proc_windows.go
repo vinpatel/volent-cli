@@ -20,9 +20,17 @@ const (
 )
 
 func procMatches(pid int, want string) bool {
+	return strings.Contains(procCommand(pid), want)
+}
+
+// procCommand is pid's command line, or "" when it is not running.
+func procCommand(pid int) string {
 	out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
 		"(Get-CimInstance Win32_Process -Filter \"ProcessId="+strconv.Itoa(pid)+"\").CommandLine").Output()
-	return err == nil && strings.Contains(string(out), want)
+	if err != nil {
+		return ""
+	}
+	return string(out)
 }
 
 func stopProcess(pid int, grace time.Duration) {

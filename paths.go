@@ -10,7 +10,8 @@ import (
 // volent never needs to write outside them.
 //
 //	images  verified images, kept between runs
-//	node    one running volary's private, throwaway state
+//	node    the volary's node directory: its disk (vault, journal), kept
+//	        until "volent reset" (see nodedir.go for --dir and attach)
 //	link    the account link token (mode 600) and the Control URL
 type dirs struct {
 	Images string
@@ -46,7 +47,7 @@ func getDirs() dirs {
 	d := dirs{
 		Images: filepath.Join(data, "images"),
 		Root:   state,
-		Node:   filepath.Join(state, "node"),
+		Node:   resolveNodeDir(state),
 	}
 	if v := os.Getenv("VOLENT_IMAGES_DIR"); v != "" {
 		d.Images = v

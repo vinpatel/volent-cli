@@ -39,7 +39,13 @@ const localUsageText = `Legacy: run the volary on this computer (needs QEMU; no 
 
   volent setup --local         first run: fetch the image, start it, offer to link
   volent up --local            fetch the signed image if needed, verify it, start the volary
-  volent down                  stop it and throw its scratch disk away
+                               (a volary already there starts again on its own disk)
+  volent down                  stop it; its disk (vault, journal) is kept
+  volent reset                 delete the volary and its data (asks you to type "delete")
+  volent attach <dir>          act on an existing volary's node directory, e.g. one
+                               made by another tool; Control then shows and steers it
+  volent detach                go back to volent's own volary (leaves <dir> as it is)
+  --dir <dir>                  any local command, on that node directory only
   volent status --local        is it running, and what it says
   volent logs [-n N]           the volary's console log
   volent fetch                 get the current signed image through your account service
@@ -53,7 +59,7 @@ const localUsageText = `Legacy: run the volary on this computer (needs QEMU; no 
   "volent local <command>" works too, e.g. volent local up.
 `
 
-var version = "0.2.0"
+var version = "0.2.1"
 
 func main() {
 	args := os.Args[1:]
@@ -64,10 +70,33 @@ func main() {
 	cmd, rest := args[0], args[1:]
 	if cmd == "local" && len(rest) > 0 { // volent local up == volent up --local
 		cmd, rest = rest[0], append(rest[1:], "--local")
-		if cmd == "logs" || cmd == "down" || cmd == "fetch" || cmd == "verify" || cmd == "link" || cmd == "unlink" {
+		if cmd == "logs" || cmd == "down" || cmd == "fetch" || cmd == "verify" || cmd == "link" || cmd == "unlink" || cmd == "attach" || cmd == "detach" {
 			rest = rest[:len(rest)-1]
 		}
 	}
+	// --dir DIR: the volary node directory the local commands act on, for
+	// this command only (QEMU's helpers inherit it through the environment).
+	rest, dir, err := takeDir(rest)
+	if err == nil && dir != "" {
+		os.Setenv("VOLENT_NODE_DIR", dir)
+		rest = dirImpliesLocal(cmd, rest)
+	}
+	switch {
+	case err != nil:
+	default:
+		err = dispatch(cmd, rest)
+	}
+	if err != nil {
+		msg := err.Error()
+		if !strings.HasPrefix(msg, "volent:") {
+			msg = "volent: " + msg
+		}
+		fmt.Fprintln(os.Stderr, msg)
+		os.Exit(1)
+	}
+}
+
+func dispatch(cmd string, rest []string) error {
 	var err error
 	switch cmd {
 	case "setup":
@@ -118,6 +147,12 @@ func main() {
 		err = cmdLink(rest)
 	case "unlink":
 		err = cmdUnlink(rest)
+	case "attach":
+		err = cmdAttach(rest)
+	case "detach":
+		err = cmdDetach(rest)
+	case "reset":
+		err = cmdReset(rest)
 	case "version", "--version", "-v":
 		fmt.Printf("volent %s\n", version)
 	case "help", "--help", "-h":
@@ -136,19 +171,26 @@ func main() {
 	default:
 		err = fmt.Errorf("unknown command %q (try: volent help)", cmd)
 	}
-	if err != nil {
-		msg := err.Error()
-		if !strings.HasPrefix(msg, "volent:") {
-			msg = "volent: " + msg
-		}
-		fmt.Fprintln(os.Stderr, msg)
-		os.Exit(1)
-	}
+	return err
 }
 
-func stdinTerminal() bool {
-	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+// dirImpliesLocal: --dir names a volary on this computer, so the commands
+// that otherwise go to the account (status, agent, run) act on it.
+func dirImpliesLocal(cmd string, rest []string) []string {
+	switch cmd {
+	case "status", "agent", "run":
+		for _, a := range rest {
+			if a == "--local" {
+				return rest
+			}
+		}
+		return append(rest, "--local")
+	}
+	return rest
 }
+
+// stdinTerminal: someone can type an answer (not /dev/null, a pipe or a
+// file, as under cron, systemd, launchd or CI).
+func stdinTerminal() bool { return isTerminal(os.Stdin) }
 
 func say(format string, a ...any) { fmt.Printf("volent: "+format+"\n", a...) }

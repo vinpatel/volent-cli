@@ -15,11 +15,19 @@ import (
 
 // procMatches: pid is alive and its command line contains want.
 func procMatches(pid int, want string) bool {
+	return strings.Contains(procCommand(pid), want)
+}
+
+// procCommand is pid's command line, or "" when it is not running.
+func procCommand(pid int) string {
 	if syscall.Kill(pid, 0) != nil {
-		return false
+		return ""
 	}
 	out, err := exec.Command("ps", "-ww", "-p", strconv.Itoa(pid), "-o", "command=").Output()
-	return err == nil && strings.Contains(string(out), want)
+	if err != nil {
+		return ""
+	}
+	return string(out)
 }
 
 func stopProcess(pid int, grace time.Duration) {

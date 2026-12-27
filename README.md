@@ -57,6 +57,15 @@ checks a volary's signed record the same way, here, without trusting the account
 The image you download is "slim": one of its two update slots, plus a small recipe to rebuild the
 other. The rebuilt disk must match the same signed sha256.
 
+A volary keeps its data. `volent down` stops it and `volent up` starts it again on its own disk,
+with its vault, journal, agents and settings as they were (its pinned base must still match the
+sha256 it was verified with). Only `volent reset` deletes a volary, and it asks you to type
+`delete` first (`--yes` where there is no terminal).
+
+A volary made by another tool can be steered too: `volent attach <node dir>` makes `up`, `down`,
+`status`, `logs`, `agent ... --local` and Control (through `volent link`) act on it; `volent
+detach` goes back. `--dir <node dir>` does the same for one command.
+
 The running VM keeps its control API on 127.0.0.1 only. Linking to your account (`volent link`)
 connects out from this machine; nothing connects in.
 
@@ -64,6 +73,7 @@ connects out from this machine; nothing connects in.
 
 ```sh
 volent down
+volent reset      # deletes the volary's data; asks first
 rm -rf ~/.local/lib/volent ~/.local/bin/volent
 ```
 
