@@ -308,3 +308,79 @@ func TestAttachExistingRunningVolary(t *testing.T) {
 	}
 	assertKept(t, other, files)
 }
+
+// startFakeQEMU runs a process whose command line names diskArg, and records
+// its pid in dir/qemu.pid, as a launcher would.
+func startFakeQEMU(t *testing.T, dir, diskArg string) {
+	t.Helper()
+	proc := exec.Command("/bin/sh", "-c", "sleep 30; :", diskArg)
+	if err := proc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { proc.Process.Kill(); proc.Wait() })
+	os.WriteFile(filepath.Join(dir, "qemu.pid"), []byte(strconv.Itoa(proc.Process.Pid)+"\n"), 0o600)
+	time.Sleep(50 * time.Millisecond)
+}
+
+// A launcher that wrote the disk path another way (relative, or through a
+// symlink) is still running it: reset must not delete it and up must not boot
+// the same disk a second time.
+func TestRunningUnderAnotherPathSpellingIsNotDeletedOrBootedTwice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /bin/sh as the stand-in QEMU")
+	}
+	d := isolateState(t)
+	calls := stubBoot(t)
+	files := makeVolary(t, d.Node, "volary.sh")
+	startFakeQEMU(t, d.Node, "node/disk.qcow2")
+	oldTTY := confirmTTY
+	confirmTTY = func() bool { return false }
+	t.Cleanup(func() { confirmTTY = oldTTY })
+	if err := cmdReset([]string{"--yes"}); err == nil || !strings.Contains(err.Error(), "running") {
+		t.Fatalf("reset while running under another spelling: %v", err)
+	}
+	if err := up(upOpts{noFetch: true, quiet: true}); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Fatalf("up booted a disk that is still running: %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("boot calls: %v", *calls)
+	}
+	assertKept(t, d.Node, files)
+}
+
+// Attached through a symlink, a running volary still shows as running.
+func TestAttachThroughSymlinkSeesRunningVolary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /bin/sh as the stand-in QEMU")
+	}
+	isolateState(t)
+	base := t.TempDir()
+	real := filepath.Join(base, "real-node")
+	makeVolary(t, real, "volary.sh")
+	realResolved, _ := filepath.EvalSymlinks(real)
+	link := filepath.Join(base, "link-node")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	startFakeQEMU(t, real, filepath.Join(realResolved, "disk.qcow2"))
+	if err := cmdAttach([]string{link}); err != nil {
+		t.Fatal(err)
+	}
+	if pid := nodePID(); pid == 0 {
+		t.Fatal("a volary attached through a symlink shows as stopped")
+	}
+}
+
+// up never makes a new volary in the home, state or images directory.
+func TestUpRefusesToMakeAVolaryInHome(t *testing.T) {
+	d := isolateState(t)
+	stubBoot(t)
+	home, _ := os.UserHomeDir()
+	for _, dir := range []string{home, d.Root} {
+		t.Setenv("VOLENT_NODE_DIR", dir)
+		err := up(upOpts{noFetch: true, quiet: true})
+		if err == nil || !strings.Contains(err.Error(), "refusing") {
+			t.Fatalf("up in %s: %v", dir, err)
+		}
+	}
+}

@@ -225,7 +225,7 @@ func cmdReset(args []string) error {
 	if err := resetAllowed(dir, d); err != nil {
 		return err
 	}
-	if pid := nodePID(); pid != 0 {
+	if pid := diskBusyPID(); pid != 0 {
 		return fmt.Errorf("the volary in %s is running (pid %d); stop it first: volent down", dir, pid)
 	}
 	fmt.Println()
@@ -253,15 +253,33 @@ func cmdReset(args []string) error {
 // resetAllowed: only a directory that holds a volary, and never one of the
 // places a wrong --dir could point at by mistake.
 func resetAllowed(dir string, d dirs) error {
-	home, _ := os.UserHomeDir()
-	for _, bad := range []string{"/", home, d.Root, d.Images, filepath.Dir(d.Images)} {
-		if bad != "" && dir == filepath.Clean(bad) {
-			return fmt.Errorf("refusing to reset %s: it is not a volary node directory", dir)
-		}
+	if err := nodeDirAllowed(dir, d); err != nil {
+		return fmt.Errorf("refusing to reset %s: it is not a volary node directory", dir)
 	}
 	if !hasVolary(dir) {
 		if _, err := os.Stat(filepath.Join(dir, "api-token")); err != nil {
 			return fmt.Errorf("refusing to reset %s: no volary in it (no disk.qcow2 or api-token)", dir)
+		}
+	}
+	return nil
+}
+
+// nodeDirAllowed: never the places a wrong --dir could point at by mistake
+// (a new volary is not made there, and reset never deletes one).
+func nodeDirAllowed(dir string, d dirs) error {
+	home, _ := os.UserHomeDir()
+	dir = filepath.Clean(dir)
+	for _, bad := range []string{"/", home, d.Root, d.Images, filepath.Dir(d.Images)} {
+		if bad == "" {
+			continue
+		}
+		if dir == filepath.Clean(bad) {
+			return fmt.Errorf("refusing to use %s as a volary node directory; pick a directory of its own, e.g. %s", dir, filepath.Join(d.Root, "node"))
+		}
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			if rb, err := filepath.EvalSymlinks(bad); err == nil && real == rb {
+				return fmt.Errorf("refusing to use %s (it is %s) as a volary node directory", dir, rb)
+			}
 		}
 	}
 	return nil

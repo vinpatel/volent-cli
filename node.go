@@ -179,10 +179,37 @@ func nodePID() int {
 	if err != nil || pid <= 1 {
 		return 0
 	}
-	if !procMatches(pid, nodeFile("disk.qcow2")) {
+	disk := nodeFile("disk.qcow2")
+	if procMatches(pid, disk) {
+		return pid
+	}
+	// The same disk reached through a symlink (an attached directory).
+	if real, err := filepath.EvalSymlinks(disk); err == nil && real != disk && procMatches(pid, real) {
+		return pid
+	}
+	return 0
+}
+
+// diskBusyPID is a looser check than nodePID, for the commands that must not
+// act on a disk something may still be running on (reset, a restart): the pid
+// in qemu.pid is alive and its command line names a disk.qcow2, under
+// whatever spelling of the path its launcher used. 0 when none.
+func diskBusyPID() int {
+	if pid := nodePID(); pid != 0 {
+		return pid
+	}
+	b, err := os.ReadFile(nodeFile("qemu.pid"))
+	if err != nil {
 		return 0
 	}
-	return pid
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 1 {
+		return 0
+	}
+	if procMatches(pid, "disk.qcow2") {
+		return pid
+	}
+	return 0
 }
 
 func nodePort() int {
@@ -278,7 +305,14 @@ func up(o upOpts) error {
 	// A volary is already here: boot its own disk again. Its vault, journal,
 	// agents and settings are never deleted by up (only volent reset does).
 	if hasVolary(d.Node) {
+		if pid := diskBusyPID(); pid != 0 {
+			return fmt.Errorf("pid %d (from %s) is still running a volary disk; volent will not boot the same disk twice. Stop it with the tool that started it, or volent down", pid, nodeFile("qemu.pid"))
+		}
 		return restart(o, kit, d)
+	}
+	// A new volary is made only in a directory of its own.
+	if err := nodeDirAllowed(d.Node, d); err != nil {
+		return err
 	}
 	img, err := verifiedImage(o, d)
 	if err != nil {
