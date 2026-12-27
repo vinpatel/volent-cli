@@ -384,3 +384,203 @@ func TestUpRefusesToMakeAVolaryInHome(t *testing.T) {
 		}
 	}
 }
+
+// Booted through a symlink, the volary is seen as running under its real
+// path too: status shows it and down stops it (found on a real machine: it
+// showed as stopped and down left it running).
+func TestBootedThroughSymlinkSeenUnderRealPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /bin/sh as the stand-in QEMU")
+	}
+	isolateState(t)
+	base := t.TempDir()
+	real := filepath.Join(base, "v1")
+	makeVolary(t, real, "volent")
+	link := filepath.Join(base, "v1link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	startFakeQEMU(t, real, filepath.Join(link, "disk.qcow2"))
+	t.Setenv("VOLENT_NODE_DIR", real)
+	pid := nodePID()
+	if pid == 0 {
+		t.Fatal("a volary booted through a symlink shows as stopped under its real path")
+	}
+	if err := cmdDown(nil); err != nil {
+		t.Fatal(err)
+	}
+	if procMatches(pid, "disk.qcow2") {
+		t.Fatal("down did not stop a volary booted through a symlink")
+	}
+	if !hasVolary(real) {
+		t.Fatal("down deleted the disk")
+	}
+}
+
+// A pid now running ANOTHER volary's disk is never taken for this one.
+func TestProcRunsDiskIsTheSameFileOnly(t *testing.T) {
+	base := t.TempDir()
+	a := filepath.Join(base, "a b", "disk.qcow2") // a space in the path
+	b := filepath.Join(base, "b", "disk.qcow2")
+	for _, p := range []string{a, b} {
+		os.MkdirAll(filepath.Dir(p), 0o700)
+		os.WriteFile(p, []byte(p), 0o600)
+	}
+	link := filepath.Join(base, "alink")
+	os.Symlink(filepath.Dir(a), link)
+	q := func(disk string) string {
+		return "/usr/bin/qemu-system-x86_64 -name volent -drive if=pflash,format=raw,file=/x/vars.fd -drive if=none,id=disk0,format=qcow2,file=" + disk + " -device virtio-blk-pci,drive=disk0"
+	}
+	cases := []struct {
+		cmd, disk string
+		want      bool
+	}{
+		{q(a), a, true},
+		{q(filepath.Join(link, "disk.qcow2")), a, true},
+		{q(filepath.Join(base, "b", "..", "a b", "disk.qcow2")), a, true},
+		{q(b), a, false},
+		{q("node/disk.qcow2"), a, false}, // relative: not resolvable from here
+		{"", a, false},
+	}
+	for _, c := range cases {
+		if got := procRunsDisk(c.cmd, c.disk); got != c.want {
+			t.Errorf("procRunsDisk(%q, %q) = %v", c.cmd, c.disk, got)
+		}
+	}
+}
+
+// /dev/null, a pipe and a file are not a terminal, so "reset --yes" works
+// under cron, systemd, launchd and CI (found on a real machine: with stdin
+// at /dev/null, reset asked to type "delete", read nothing, and refused).
+func TestStdinFromDevNullIsNotATerminal(t *testing.T) {
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	r, w, _ := os.Pipe()
+	defer r.Close()
+	defer w.Close()
+	f, _ := os.CreateTemp(t.TempDir(), "f")
+	defer f.Close()
+	for _, x := range []*os.File{null, r, f} {
+		if isTerminal(x) {
+			t.Errorf("%s is taken for a terminal", x.Name())
+		}
+	}
+	old := os.Stdin
+	os.Stdin = null
+	defer func() { os.Stdin = old }()
+	if stdinTerminal() {
+		t.Fatal("stdin at /dev/null is taken for a terminal")
+	}
+}
+
+func TestResetYesWithStdinAtDevNull(t *testing.T) {
+	d := isolateState(t)
+	makeVolary(t, d.Node, "volent")
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	old := os.Stdin
+	os.Stdin = null
+	defer func() { os.Stdin = old }()
+	if err := cmdReset(nil); err == nil || !strings.Contains(err.Error(), "--yes") {
+		t.Fatalf("reset with no terminal and no --yes: %v", err)
+	}
+	if !hasVolary(d.Node) {
+		t.Fatal("deleted without --yes")
+	}
+	if _, err := capture(t, func() error { return cmdReset([]string{"--yes"}) }); err != nil {
+		t.Fatalf("reset --yes with stdin at /dev/null: %v", err)
+	}
+	if _, err := os.Stat(d.Node); !os.IsNotExist(err) {
+		t.Fatal("reset --yes did not delete")
+	}
+}
+
+// --dir names a volary on this computer: status, agent and run act on it
+// instead of the account (found on a real machine: status --dir showed the
+// account and ignored --dir).
+func TestDirImpliesLocal(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		in   []string
+		want string
+	}{
+		{"status", nil, "--local"},
+		{"status", []string{"--json"}, "--json --local"},
+		{"status", []string{"--local"}, "--local"},
+		{"agent", []string{"ls"}, "ls --local"},
+		{"run", []string{"logs", "a"}, "logs a --local"},
+		{"up", nil, ""},
+		{"reset", []string{"--yes"}, "--yes"},
+	} {
+		if got := strings.Join(dirImpliesLocal(c.cmd, c.in), " "); got != c.want {
+			t.Errorf("%s %v: %q, want %q", c.cmd, c.in, got, c.want)
+		}
+	}
+}
+
+// A project folder that holds a volary's node/ (volary.sh's layout): up makes
+// no second volary next to it, attach and status point at node/, reset refuses.
+func TestProjectFolderPointsAtItsNodeDir(t *testing.T) {
+	d := isolateState(t)
+	calls := stubBoot(t)
+	proj := filepath.Join(t.TempDir(), "volent-aeorank")
+	node := filepath.Join(proj, "node")
+	files := makeVolary(t, node, "volary.sh")
+	os.MkdirAll(filepath.Join(proj, "img"), 0o700)
+	t.Setenv("VOLENT_NODE_DIR", proj)
+	err := up(upOpts{noFetch: true, quiet: true})
+	if err == nil || !strings.Contains(err.Error(), node) {
+		t.Fatalf("up in a project folder: %v", err)
+	}
+	if len(*calls) != 0 || hasVolary(proj) {
+		t.Fatal("up made a second volary next to node/")
+	}
+	if _, err := os.Stat(filepath.Join(proj, "base-sha256")); err == nil {
+		t.Fatal("up wrote into the project folder")
+	}
+	if err := cmdAttach([]string{proj}); err == nil || !strings.Contains(err.Error(), "volent attach "+node) {
+		t.Fatalf("attach of a project folder: %v", err)
+	}
+	if _, err := os.Stat(nodeDirPointer(d.Root)); err == nil {
+		t.Fatal("attach remembered the project folder")
+	}
+	out, _ := capture(t, func() error { return cmdStatus(nil) })
+	if !strings.Contains(out, node) {
+		t.Fatalf("status in a project folder: %q", out)
+	}
+	if err := cmdReset([]string{"--yes"}); err == nil {
+		t.Fatal("reset accepted a project folder")
+	}
+	assertKept(t, node, files)
+}
+
+// A directory that holds the home, state or images directory is never a node
+// directory: reset would delete them with it.
+func TestNodeDirRefusesWhatHoldsHomeStateOrImages(t *testing.T) {
+	d := isolateState(t)
+	home, _ := os.UserHomeDir()
+	for _, dir := range []string{filepath.Dir(home), filepath.Dir(d.Root), filepath.Dir(filepath.Dir(d.Images))} {
+		if err := nodeDirAllowed(dir, d); err == nil {
+			t.Errorf("%s accepted as a node directory", dir)
+		}
+		// Even with a volary's files in it, reset refuses.
+		os.MkdirAll(dir, 0o700)
+		os.WriteFile(filepath.Join(dir, "disk.qcow2"), []byte("x"), 0o600)
+		if err := resetAllowed(dir, d); err == nil {
+			t.Errorf("reset allowed for %s", dir)
+		}
+		os.Remove(filepath.Join(dir, "disk.qcow2"))
+	}
+	if err := nodeDirAllowed(filepath.Join(d.Root, "node"), d); err != nil {
+		t.Errorf("the default node directory is refused: %v", err)
+	}
+	if err := nodeDirAllowed(filepath.Join(t.TempDir(), "mine"), d); err != nil {
+		t.Errorf("a directory of its own is refused: %v", err)
+	}
+}

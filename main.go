@@ -79,6 +79,7 @@ func main() {
 	rest, dir, err := takeDir(rest)
 	if err == nil && dir != "" {
 		os.Setenv("VOLENT_NODE_DIR", dir)
+		rest = dirImpliesLocal(cmd, rest)
 	}
 	switch {
 	case err != nil:
@@ -173,9 +174,23 @@ func dispatch(cmd string, rest []string) error {
 	return err
 }
 
-func stdinTerminal() bool {
-	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+// dirImpliesLocal: --dir names a volary on this computer, so the commands
+// that otherwise go to the account (status, agent, run) act on it.
+func dirImpliesLocal(cmd string, rest []string) []string {
+	switch cmd {
+	case "status", "agent", "run":
+		for _, a := range rest {
+			if a == "--local" {
+				return rest
+			}
+		}
+		return append(rest, "--local")
+	}
+	return rest
 }
+
+// stdinTerminal: someone can type an answer (not /dev/null, a pipe or a
+// file, as under cron, systemd, launchd or CI).
+func stdinTerminal() bool { return isTerminal(os.Stdin) }
 
 func say(format string, a ...any) { fmt.Printf("volent: "+format+"\n", a...) }

@@ -179,15 +179,56 @@ func nodePID() int {
 	if err != nil || pid <= 1 {
 		return 0
 	}
-	disk := nodeFile("disk.qcow2")
-	if procMatches(pid, disk) {
-		return pid
-	}
-	// The same disk reached through a symlink (an attached directory).
-	if real, err := filepath.EvalSymlinks(disk); err == nil && real != disk && procMatches(pid, real) {
+	if procRunsDisk(procCommandFn(pid), nodeFile("disk.qcow2")) {
 		return pid
 	}
 	return 0
+}
+
+// procCommandFn is procCommand; a variable so tests need no real process.
+var procCommandFn = procCommand
+
+// diskPathsIn lists every absolute path ending in disk.qcow2 that cmd could
+// be naming: each start is a '/' after a space, '=', ',' or the beginning
+// (QEMU splits -drive on ',', so a path never holds one; it may hold spaces).
+func diskPathsIn(cmd string) []string {
+	var out []string
+	const name = "disk.qcow2"
+	for off := 0; ; {
+		i := strings.Index(cmd[off:], name)
+		if i < 0 {
+			return out
+		}
+		end := off + i + len(name)
+		for st := end - len(name); st >= 0 && cmd[st] != ','; st-- {
+			if cmd[st] == '/' && (st == 0 || strings.ContainsRune(" \t=,", rune(cmd[st-1]))) {
+				out = append(out, cmd[st:end])
+			}
+		}
+		off = end
+	}
+}
+
+// procRunsDisk: the command line cmd opens disk, under any spelling of its
+// path: the same string, or another absolute path (through a symlink, "..",
+// a bind mount) to the very same file.
+func procRunsDisk(cmd, disk string) bool {
+	if cmd == "" {
+		return false
+	}
+	if strings.Contains(cmd, disk) {
+		return true
+	}
+	want, err := os.Stat(disk)
+	if err != nil {
+		return false
+	}
+	for _, p := range diskPathsIn(cmd) {
+		if st, err := os.Stat(p); err == nil && os.SameFile(st, want) {
+			return true
+		}
+	}
+	return false
 }
 
 // diskBusyPID is a looser check than nodePID, for the commands that must not
@@ -310,7 +351,11 @@ func up(o upOpts) error {
 		}
 		return restart(o, kit, d)
 	}
-	// A new volary is made only in a directory of its own.
+	// A new volary is made only in a directory of its own, never next to
+	// another volary's node directory (a likely wrong --dir).
+	if n := nestedVolary(d.Node); n != "" {
+		return fmt.Errorf("%s holds a volary in %s; to start that one: volent up --dir %s (no new volary was made)", d.Node, n, n)
+	}
 	if err := nodeDirAllowed(d.Node, d); err != nil {
 		return err
 	}
@@ -631,6 +676,11 @@ type healthDoc struct {
 func cmdStatus(args []string) error {
 	pid := nodePID()
 	if pid == 0 {
+		if n := nestedVolary(getDirs().Node); n != "" {
+			fmt.Printf("  %s %s\n", orange("●"), "no volary in "+getDirs().Node+" itself; its node directory is "+n+": volent status --dir "+n)
+			linkStatusLine()
+			return nil
+		}
 		fmt.Printf("  %s %s\n", orange("●"), "stopped -- start it with: volent up")
 		linkStatusLine()
 		return nil

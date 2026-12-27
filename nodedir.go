@@ -82,6 +82,15 @@ func hasVolary(dir string) bool {
 	return err == nil && st.Mode().IsRegular()
 }
 
+// nestedVolary is DIR/node when DIR is not a node directory but holds one
+// (a project folder such as volary.sh makes: bin/, img/, node/), else "".
+func nestedVolary(dir string) string {
+	if n := filepath.Join(dir, "node"); !hasVolary(dir) && hasVolary(n) {
+		return n
+	}
+	return ""
+}
+
 // pinnedBase finds the read-only base image a node's overlay sits on.
 func pinnedBase(dir string) (path, format string, err error) {
 	for _, f := range []string{"raw", "qcow2"} {
@@ -161,6 +170,9 @@ func cmdAttach(args []string) error {
 		return err
 	}
 	if !hasVolary(dir) {
+		if n := nestedVolary(dir); n != "" {
+			return fmt.Errorf("no volary in %s itself; its node directory is %s: volent attach %s", dir, n, n)
+		}
 		return fmt.Errorf("no volary in %s (it has no disk.qcow2). volent up --dir %s makes a new one there", dir, dir)
 	}
 	if strings.Contains(dir, ",") {
@@ -269,6 +281,12 @@ func resetAllowed(dir string, d dirs) error {
 func nodeDirAllowed(dir string, d dirs) error {
 	home, _ := os.UserHomeDir()
 	dir = filepath.Clean(dir)
+	// Nor any directory that holds the home, state or images directory.
+	for _, keep := range []string{home, d.Root, d.Images} {
+		if keep != "" && holds(dir, keep) {
+			return fmt.Errorf("refusing to use %s as a volary node directory: it holds %s", dir, keep)
+		}
+	}
 	for _, bad := range []string{"/", home, d.Root, d.Images, filepath.Dir(d.Images)} {
 		if bad == "" {
 			continue
@@ -283,4 +301,19 @@ func nodeDirAllowed(dir string, d dirs) error {
 		}
 	}
 	return nil
+}
+
+// holds: inner is strictly inside outer, comparing the paths as given and
+// with symlinks resolved.
+func holds(outer, inner string) bool {
+	in := func(o, i string) bool {
+		rel, err := filepath.Rel(o, i)
+		return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	if in(filepath.Clean(outer), filepath.Clean(inner)) {
+		return true
+	}
+	ro, err1 := filepath.EvalSymlinks(outer)
+	ri, err2 := filepath.EvalSymlinks(inner)
+	return err1 == nil && err2 == nil && in(ro, ri)
 }
