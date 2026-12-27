@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # VOLENT sales engine, end to end, with nothing real: five agents on one proof volary find three
-# SYNTHETIC prospects on a local fixture directory, research them, draft first emails, send them
-# through a FAKE Resend only after a stand-in person approves each one, stop at the daily cap, honour
-# an unsubscribe, follow up once after four (simulated) days, and the daily digest reaches Vin's
-# inbox on the fake Resend. The signed run record is verified at the end.
+# SYNTHETIC prospects on a local fixture directory, research them and draft first emails. Every
+# draft waits in the sales desk's outbox until a stand-in person approves that exact email (on the
+# same day or days later); the sender then has the desk send it through a FAKE Resend. The cap
+# holds, an unsubscribe is honoured, one follow-up goes after four (simulated) days, and the daily
+# digest reaches Vin's inbox on the fake Resend. The signed run record is verified at the end.
 #
 #   VOLENT_PROOF_IMAGE=/path/to/company-fleet.raw ./e2e.sh [--keep]
 #
@@ -12,7 +13,7 @@
 # What is real and what is not:
 #   - The volary, its egress gate, vault, approvals, budgets, ledger, digest and signed record are real.
 #   - The model is the scripted test model (no key, no cost; token counts are bytes/4 estimates).
-#   - Resend is fake_resend.py on this machine. The Resend keys are random strings made for the run.
+#   - Resend is fake_resend.py on this machine. The Resend key (held by the desk only) is a random string.
 #     No email leaves this machine; the .example addresses cannot receive mail anyway.
 #   - The prospects are made up: fixture-site/ is a synthetic partner directory.
 #   - The sales desk (desk/sales_desk.py) is the real program, on this machine, with a test clock.
@@ -77,7 +78,7 @@ RIG_PID=$!
 for _ in $(seq 1 40); do [ -s "$RUN_DIR/rig/ca.pem" ] && break; sleep 0.25; done
 kill -0 "$RIG_PID" 2>/dev/null || fail "proofrig did not start: $(cat "$RUN_DIR/rig.err")"
 SALES_DESK_AGENT_TOKEN="$(cat "$S/agent")" SALES_DESK_DIGEST_TOKEN="$(cat "$S/digest")" SALES_DESK_ADMIN_TOKEN="$(cat "$S/admin")" \
-SALES_DESK_UNSUB_SECRET="$(cat "$S/unsub")" RESEND_WEBHOOK_SECRET="$(cat "$S/webhook")" RESEND_DIGEST_KEY="$(cat "$S/digest_resend")" \
+SALES_DESK_UNSUB_SECRET="$(cat "$S/unsub")" RESEND_WEBHOOK_SECRET="$(cat "$S/webhook")" RESEND_API_KEY="$(cat "$S/resend")" \
   python3 -I "$HERE/desk/sales_desk.py" serve --data "$RUN_DIR/desk-data" --config "$RUN_DIR/desk-config.json" \
   --port "$DESK_PORT" --test-clock > "$RUN_DIR/desk.log" 2>&1 &
 PIDS="$PIDS $!"
@@ -85,7 +86,7 @@ for _ in $(seq 1 40); do curl -s -o /dev/null "http://127.0.0.1:$DESK_PORT/" && 
   && curl -s -o /dev/null "http://127.0.0.1:$SITE_PORT/robots.txt" && break; sleep 0.25; done
 curl -s -o /dev/null "http://127.0.0.1:$DESK_PORT/" || fail "sales desk did not start: $(cat "$RUN_DIR/desk.log")"
 
-step "Sales engine: provision, schedule, prospect, research, write, approval-gated sends, cap, unsubscribe, follow-up, digest"
+step "Sales engine: provision, schedule, prospect, research, write, outbox approvals, sends, cap, unsubscribe, follow-up, digest"
 python3 -I "$HERE/e2e.py" --volary "$BASE" --token-file "$TOKEN_FILE" --run-dir "$RUN_DIR" --secrets "$S" \
   --rig-port "$RIG_PORT" --rig-addr "$RIG_ADDR" --ca "$RUN_DIR/rig/ca.pem" --desk-host "$DESK" --resend-host "$RESEND" \
   --dir-host "$DIR" --desk-url "http://127.0.0.1:$DESK_PORT" --fake-resend-log "$RUN_DIR/fake-resend.jsonl" 2>&1 | tee "$RUN_DIR/e2e.log"

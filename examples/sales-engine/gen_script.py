@@ -22,9 +22,7 @@ def loop(n, first, body, cont):
 def w(c):
     return {"result": -1, "contains": c}
 
-EMAIL = {k: "{{r-1.email.%s}}" % k for k in ("from", "to", "reply_to", "subject", "text", "headers", "tags")}
-SEND = [{"tool": "resend_send", "args": EMAIL, "when": w("draft_id")},
-        {"tool": "record_sent", "args": {"draft_id": "{{r-2.draft_id}}", "resend_id": "{{r-1.id}}"}, "when": w('"id"')}]
+SEND = [{"tool": "dispatch", "args": {"draft_id": "{{r-1.draft_id}}"}, "when": w('"draft_id"')}]
 
 prospector = {
     "tools": ["read_directory", "read_profile", "save_prospect"],
@@ -57,18 +55,18 @@ writer = {
     "final": "Drafts saved. Last answer: {{r-1}}",
 }
 sender = {
-    "tools": ["next_send", "resend_send", "record_sent"],
-    "steps": loop(5, {"tool": "next_send", "args": {}}, SEND, "recorded"),
+    "tools": ["next_send", "dispatch"],
+    "steps": loop(8, {"tool": "next_send", "args": {}}, SEND, '"sent"'),
     "final": "Sender finished. Desk's last answer: {{r-1}}",
 }
 followup = {
-    "tools": ["next_followup", "save_draft", "resend_send", "record_sent"],
+    "tools": ["next_followup", "save_draft"],
     "steps": loop(4, {"tool": "next_followup", "args": {}}, [
         {"tool": "save_draft", "when": w("prospect_id"), "args": {
             "prospect_id": "{{r-1.prospect_id}}", "kind": "followup", "subject": "Following up",
-            "body": "Hi {{r-1.company}} team, checking that my note from earlier this week reached you. Is a short call useful, or should I stop here?\n\nVin"}}] + SEND,
-        "recorded"),
-    "final": "Follow-ups finished. Desk's last answer: {{r-1}}",
+            "body": "Hi {{r-1.company}} team, checking that my note from earlier this week reached you. Is a short call useful, or should I stop here?\n\nVin"}}],
+        "saved"),
+    "final": "Follow-ups drafted. Desk's last answer: {{r-1}}",
 }
 out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "script.json")
 json.dump({"scripts": [prospector, researcher, writer, sender, followup]}, open(out, "w"), indent=1)

@@ -13,9 +13,15 @@ the source page, draft lint (banned phrases, unmeasured numbers), the footer
 (unsubscribe line and postal address), the daily send cap, the suppression
 list, signed unsubscribe links and signed Resend webhooks.
 
-Sending is NOT done here: the sender agent calls Resend itself, through the
-volary's egress gate, and every send waits for a person's approval on the
-volary. The desk only sends the daily digest, to one fixed address.
+The outbox. Every draft waits here until a person approves that exact email,
+for as long as it takes: an approval is not tied to an agent run, so the
+volary's one-hour run limit no longer matters. An approval is bound to the
+sha256 of the email as it will be sent; at send time the desk recomputes it and
+refuses anything that changed, anything to a suppressed address and anything
+over the daily cap. The sender agent asks for the next approved email and tells
+the desk to send it; the desk sends it through Resend with a key only the desk
+holds. Approve with the admin API (POST /api/admin/drafts/<id>/decide) or the
+signed review link in the daily digest.
 
 Configuration is environment variables (secrets) and a JSON file (rules):
   SALES_DESK_AGENT_TOKEN      bearer token the agents' tools carry
@@ -23,7 +29,7 @@ Configuration is environment variables (secrets) and a JSON file (rules):
   SALES_DESK_ADMIN_TOKEN      bearer token for report and CSV export
   SALES_DESK_UNSUB_SECRET     HMAC key for unsubscribe links
   RESEND_WEBHOOK_SECRET       whsec_... signing secret of the Resend webhook
-  RESEND_DIGEST_KEY           Resend key for the digest email only
+  RESEND_API_KEY              Resend key: approved emails and the digest (RESEND_DIGEST_KEY still read)
   --config rules.json         see config.example.json
 
 Run:  python3 -I sales_desk.py serve --data /data/sales --config rules.json --port 4091
@@ -31,6 +37,7 @@ Run:  python3 -I sales_desk.py serve --data /data/sales --config rules.json --po
 """
 import argparse
 import base64
+import html
 import csv
 import hashlib
 import hmac
@@ -156,6 +163,17 @@ def lint(rules, subject, body, kind):
     return p
 
 
+def email_sha(e):
+    """sha256 of the email exactly as it will be sent: what an approval is bound to."""
+    canon = {k: e.get(k) for k in ("from", "to", "reply_to", "subject", "text", "headers")}
+    return hashlib.sha256(json.dumps(canon, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def review_mac(secret, did, sha, exp):
+    return base64.urlsafe_b64encode(hmac.new(secret.encode(), ("review:%s:%s:%s" % (did, sha, exp)).encode(),
+                                             hashlib.sha256).digest()[:16]).decode().rstrip("=")
+
+
 def unsub_token(secret, pid):
     mac = hmac.new(secret.encode(), ("unsub:" + pid).encode(), hashlib.sha256).digest()[:16]
     return pid + "." + base64.urlsafe_b64encode(mac).decode().rstrip("=")
@@ -271,7 +289,7 @@ class Desk:
         p = self.s["prospects"].get(a.get("prospect_id", ""))
         if not p:
             return 404, {"error": "unknown_prospect"}
-        if "NOT SET" in self.r.sender["postal_address"]:
+        if "NOT SET" in self.r.sender["postal_address"] or "POSTAL_ADDRESS_TODO" in self.r.sender["postal_address"]:
             return 503, {"error": "postal_address_not_set", "detail": "CAN-SPAM: set the sender's postal address before drafting"}
         kind = a.get("kind", "first")
         if kind not in ("first", "followup"):
@@ -294,41 +312,92 @@ class Desk:
                   (snd["name"], snd["postal_address"], p["name"], p["source_url"], link))
         if kind == "followup" and p.get("first_subject"):
             subject = "Re: " + p["first_subject"]
-        self.s["drafts"][did] = {"id": did, "prospect_id": p["id"], "kind": kind, "subject": subject,
-                                 "text": body + footer, "unsub_link": link, "created_at": self.st.now()}
+        for old in self.s["drafts"].values():         # a newer draft replaces one still waiting
+            if old["prospect_id"] == p["id"] and old["kind"] == kind and old.get("status") == "pending":
+                old.update(status="superseded", superseded_by=did)
+        d = {"id": did, "prospect_id": p["id"], "kind": kind, "subject": subject, "text": body + footer,
+             "unsub_link": link, "created_at": self.st.now(), "status": "pending"}
+        d["email"] = self._email(d, p)
+        d["sha256"] = email_sha(d["email"])
+        self.s["drafts"][did] = d
         if kind == "first":
             p.update(status="drafted", first_subject=subject)
-        self.st.event("drafted", id=p["id"], draft=did, kind=kind)
-        out = {"saved": True, "draft_id": did}
-        if kind == "followup":
-            out.update(self._send_item(did))          # the follow-up agent sends what it drafted
-        return 201, out
+        self.st.event("drafted", id=p["id"], draft=did, kind=kind, sha256=d["sha256"])
+        return 201, {"saved": True, "draft_id": did, "status": "waiting for approval"}
 
-    # --- sender and follow-up
-    def _send_item(self, did):
-        d = self.s["drafts"][did]
-        p = self.s["prospects"][d["prospect_id"]]
+    # --- the outbox: approve, then send
+    def _email(self, d, p):
         heads = {"List-Unsubscribe": "<%s>" % d["unsub_link"] + (", <mailto:%s>" % self.r.unsub_mailto if self.r.unsub_mailto else ""),
                  "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
-        self.s["handed"][did] = self.st.now()
-        return {"draft_id": did, "cap": {"sent_today": self.sent_today(), "cap": self.r.daily_send_cap},
-                "email": {"from": self.r.sender["from"], "to": [p["contact_email"]], "reply_to": self.r.sender["reply_to"],
-                          "subject": d["subject"], "text": d["text"], "headers": heads,
-                          "tags": [{"name": "draft", "value": did}, {"name": "kind", "value": d["kind"]}]}}
+        return {"from": self.r.sender["from"], "to": [p["contact_email"]], "reply_to": self.r.sender["reply_to"],
+                "subject": d["subject"], "text": d["text"], "headers": heads}
+
+    def decide(self, did, decision, sha, by):
+        d = self.s["drafts"].get(did)
+        if not d:
+            return 404, {"error": "unknown_draft"}
+        if decision not in ("approved", "rejected"):
+            return 422, {"error": "decision must be approved or rejected"}
+        if d.get("status") != "pending":
+            return 409, {"error": "not_pending", "status": d.get("status")}
+        if not sha or not hmac.compare_digest(sha, d["sha256"]):
+            return 409, {"error": "sha256_mismatch", "detail": "approve the email exactly as shown; it is bound to its sha256"}
+        d.update(status=decision, decided_at=self.st.now(), decided_by=by, decided_sha256=sha)
+        self.st.event("decided", draft=did, decision=decision, by=by, sha256=sha)
+        return 200, {"draft_id": did, "status": decision}
+
+    def _blocked(self, d):
+        p = self.s["prospects"][d["prospect_id"]]
+        if email_sha(d["email"]) != d.get("decided_sha256"):
+            return "changed_after_approval", True
+        if self.suppressed(p["contact_email"]) or p.get("suppressed_at"):
+            return "suppressed", True
+        if d["kind"] == "followup" and (p.get("replied_at") or p.get("followup_sent_at")):
+            return "replied_or_already_followed_up", True
+        if self.sent_today() >= self.r.daily_send_cap:
+            return "daily cap reached (%d)" % self.r.daily_send_cap, False
+        return None, False
 
     def next_send(self):
-        if self.sent_today() >= self.r.daily_send_cap:
-            return 200, {"done": True, "reason": "daily cap reached (%d)" % self.r.daily_send_cap}
+        wait = []
         for d in sorted(self.s["drafts"].values(), key=lambda d: d["created_at"]):
-            p = self.s["prospects"][d["prospect_id"]]
-            if d["kind"] != "first" or d.get("sent_at") or d.get("dropped"):
+            if d.get("status") != "approved":
                 continue
-            if self.suppressed(p["contact_email"]) or p.get("suppressed_at"):
-                d["dropped"] = "suppressed"
-                p["status"] = "suppressed"
+            why, final = self._blocked(d)
+            if why and final:
+                d.update(status="dropped", dropped=why)
+                if why == "suppressed":
+                    self.s["prospects"][d["prospect_id"]]["status"] = "suppressed"
                 continue
-            return 200, self._send_item(d["id"])
-        return 200, {"done": True, "reason": "nothing approved to send"}
+            if why:
+                wait.append(why)
+                continue
+            return 200, {"draft_id": d["id"], "kind": d["kind"], "subject": d["subject"]}
+        return 200, {"done": True, "reason": (", ".join(sorted(set(wait))) + "; approved emails wait") if wait else "nothing approved to send",
+                     "waiting_for_approval": sum(1 for d in self.s["drafts"].values() if d.get("status") == "pending")}
+
+    def dispatch(self, a):
+        d = self.s["drafts"].get(a.get("draft_id", ""))
+        if not d:
+            return 404, {"error": "unknown_draft"}
+        if d.get("status") == "sent":
+            return 200, {"sent": True, "already": True, "resend_id": d["resend_id"]}
+        if d.get("status") != "approved":
+            self.st.event("dispatch_refused", draft=d["id"], why="not_approved")
+            return 409, {"error": "not_approved", "status": d.get("status"), "detail": "only emails a person approved are sent"}
+        why, final = self._blocked(d)
+        if why:
+            if final:
+                d.update(status="dropped", dropped=why)
+            return 409, {"error": why}
+        res = self._resend(dict(d["email"], tags=[{"name": "draft", "value": d["id"]}, {"name": "kind", "value": d["kind"]}]),
+                           "sales-" + d["id"])
+        if not res.get("sent"):
+            return 502, {"error": "resend_failed", "detail": res.get("why")}
+        d["status"] = "sent"
+        out = self.record_sent({"draft_id": d["id"], "resend_id": res["id"]})[1]
+        out.update(sent=True, draft_id=d["id"], resend_id=res["id"])
+        return 200, out
 
     def record_sent(self, a):
         d = self.s["drafts"].get(a.get("draft_id", ""))
@@ -346,14 +415,16 @@ class Desk:
         self.st.event("sent", id=p["id"], draft=d["id"], kind=d["kind"], resend_id=rid)
         return 200, {"recorded": True, "sent_today": self.sent_today()}
 
+    def _has_followup(self, p):
+        return any(d["prospect_id"] == p["id"] and d["kind"] == "followup" and d.get("status") in ("pending", "approved", "sent")
+                   for d in self.s["drafts"].values())
+
     def _followup_due(self, p):
-        return (p["status"] == "sent" and p.get("first_sent_at") and not p.get("replied_at")
+        return (p["status"] == "sent" and p.get("first_sent_at") and not p.get("replied_at") and not self._has_followup(p)
                 and not p.get("suppressed_at") and not self.suppressed(p["contact_email"])
                 and self.st.now() - p["first_sent_at"] >= self.r.followup_after_days * DAY)
 
     def next_followup(self):
-        if self.sent_today() >= self.r.daily_send_cap:
-            return 200, {"done": True, "reason": "daily cap reached (%d)" % self.r.daily_send_cap}
         for p in self._ordered():
             if self._followup_due(p):
                 return 200, {"prospect_id": p["id"], "company": p["name"], "kind": "followup",
@@ -415,7 +486,8 @@ class Desk:
             "replies_total": sum(1 for p in ps if p.get("replied_at")),
             "meetings_asked_total": sum(1 for p in ps if p.get("meeting_asked")),
             "unsubscribed_total": sum(1 for p in ps if p.get("suppressed_at")),
-            "drafts_waiting": sum(1 for d in ds if not d.get("sent_at") and not d.get("dropped") and d["kind"] == "first"),
+            "drafts_waiting": sum(1 for d in ds if d.get("status") in ("pending", "approved") and d["kind"] == "first"),
+            "waiting_for_approval": [d["id"] for d in ds if d.get("status") == "pending"],
             "cap": {"sent_today": self.sent_today(), "cap": self.r.daily_send_cap},
             "lanes": {"goals": [p["name"] for p in ps if p["status"] in ("new", "researched", "drafted")],
                       "done": [{"prospect": self.s["prospects"][d["prospect_id"]]["name"], "kind": d["kind"],
@@ -439,6 +511,11 @@ class Desk:
             "Waiting for your approval on the volary: %s" % n_pending,
             "Model spend (the volary's ledger): $%s today, $%s this month" % (usd if usd is not None else "n/a", month if month is not None else "n/a"),
         ]
+        pend = [d for d in sorted(self.s["drafts"].values(), key=lambda d: d["created_at"]) if d.get("status") == "pending"]
+        if pend:
+            lines += ["", "Waiting for your approval in the desk (%d). Each link opens one email; nothing is sent until you press Approve:" % len(pend)]
+            for d in pend[:25]:
+                lines.append("  %s to %s: %s\n  %s" % (d["kind"], d["email"]["to"][0], d["subject"], self.review_link(d)))
         body = "\n".join(lines)
         rec = {"at": iso(self.st.now()), "report": rep, "volary_spend_usd": usd, "pending_approvals": n_pending, "text": body}
         self.s["digests"].append(rec)
@@ -448,14 +525,34 @@ class Desk:
         rec["email"] = sent
         return rec
 
+    def review_link(self, d):
+        exp = str(int(self.st.now() + 14 * DAY))
+        return "%s/r/%s.%s.%s" % (self.r.public_url, d["id"], exp, review_mac(self.env["SALES_DESK_UNSUB_SECRET"], d["id"], d["sha256"], exp))
+
+    def review_check(self, tok):
+        try:
+            did, exp, mac = tok.split(".")
+        except ValueError:
+            return None, "bad link"
+        d = self.s["drafts"].get(did)
+        if not d or not hmac.compare_digest(review_mac(self.env["SALES_DESK_UNSUB_SECRET"], did, d["sha256"], exp), mac):
+            return None, "this link is not valid"
+        if int(exp) < self.st.now():
+            return None, "link expired; use the newest digest"
+        return d, None
+
     def _resend_digest(self, subject, text):
-        key = self.env.get("RESEND_DIGEST_KEY")
+        return self._resend({"from": self.r.sender["from"], "to": [self.r.digest_to], "subject": subject, "text": text},
+                            "digest-" + day_of(self.st.now()))
+
+    def _resend(self, email, idem):
+        key = self.env.get("RESEND_API_KEY") or self.env.get("RESEND_DIGEST_KEY")
         if not key:
-            return {"sent": False, "why": "RESEND_DIGEST_KEY not set"}
-        doc = json.dumps({"from": self.r.sender["from"], "to": [self.r.digest_to], "subject": subject, "text": text}).encode()
+            return {"sent": False, "why": "RESEND_API_KEY not set"}
+        doc = json.dumps(email).encode()
         req = urllib.request.Request(self.r.resend_base + "/emails", data=doc, method="POST", headers={
             "Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "volent-sales-desk/1",
-            "Idempotency-Key": "digest-" + day_of(self.st.now())})
+            "Idempotency-Key": idem})
         ctx = ssl.create_default_context(cafile=self.r.resend_ca) if self.r.resend_ca else None
         try:
             with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
@@ -525,6 +622,8 @@ def make_handler(desk, test_clock):
                 return self.reply(200, {"service": "volent-sales-desk"})
             if path.startswith("/u/"):
                 return self.unsubscribe(path[3:])
+            if path.startswith("/r/"):
+                return self.review(path[3:], None)
             if path == "/api/report":
                 if not self.authed("SALES_DESK_ADMIN_TOKEN"):
                     return self.reply(401, {"error": "unauthorized"})
@@ -552,12 +651,44 @@ def make_handler(desk, test_clock):
                 desk.st.save()
             return self.reply(200, "<p>Done. You will get no more email from us.</p>", "text/html; charset=utf-8")
 
+        def review(self, tok, form):
+            with LOCK:
+                d, why = desk.review_check(urllib.parse.unquote(tok))
+                if not d:
+                    return self.reply(403, "<p>%s</p>" % html.escape(why), "text/html; charset=utf-8")
+                if form is not None:
+                    code, out = desk.decide(d["id"], form.get("decision", [""])[0], form.get("sha256", [""])[0], "review_link")
+                    desk.st.save()
+                    return self.reply(code, "<p>%s</p>" % html.escape(
+                        {"approved": "Approved. The sender sends it on its next run.", "rejected": "Rejected. It will not be sent."}.get(
+                            out.get("status"), json.dumps(out))), "text/html; charset=utf-8")
+                e = d["email"]
+                page = "<p>%s, status <b>%s</b></p><p>To: %s<br>Subject: %s</p><pre style=\"white-space:pre-wrap\">%s</pre>" % (
+                    html.escape(d["kind"]), html.escape(d.get("status", "")), html.escape(e["to"][0]), html.escape(e["subject"]), html.escape(e["text"]))
+                if d.get("status") == "pending":
+                    page += ('<form method="post"><input type="hidden" name="sha256" value="%s"><button name="decision" value="approved">Approve</button> '
+                             '<button name="decision" value="rejected">Reject</button></form>' % d["sha256"])
+                return self.reply(200, page, "text/html; charset=utf-8")
+
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path
             try:
                 raw = self.body()
             except ValueError:
                 return self.reply(413, {"error": "too_large"})
+            if path.startswith("/r/"):
+                return self.review(path[3:], urllib.parse.parse_qs(raw.decode(errors="replace")))
+            if path.startswith("/api/admin/drafts/") and path.endswith("/decide"):
+                if not self.authed("SALES_DESK_ADMIN_TOKEN"):
+                    return self.reply(401, {"error": "unauthorized"})
+                try:
+                    a = json.loads(raw or b"{}")
+                except ValueError:
+                    return self.reply(400, {"error": "bad_json"})
+                with LOCK:
+                    code, out = desk.decide(path.split("/")[4], a.get("decision"), a.get("sha256"), "admin_api")
+                    desk.st.save()
+                return self.reply(code, out)
             if path.startswith("/u/"):                      # RFC 8058 one-click unsubscribe
                 return self.unsubscribe(path[3:])
             if path == "/hooks/resend":
@@ -602,7 +733,7 @@ def make_handler(desk, test_clock):
             routes = {"/api/prospects": lambda: desk.add_prospect(a), "/api/research/next": desk.next_research,
                       "/api/research/note": lambda: desk.save_note(a), "/api/write/next": desk.next_write,
                       "/api/write/draft": lambda: desk.save_draft(a), "/api/send/next": desk.next_send,
-                      "/api/send/record": lambda: desk.record_sent(a), "/api/followup/next": desk.next_followup}
+                      "/api/send/dispatch": lambda: desk.dispatch(a), "/api/followup/next": desk.next_followup}
             fn = routes.get(path)
             if not fn:
                 return self.reply(404, {"error": "not_found"})
@@ -628,7 +759,7 @@ def main():
         sys.stdout.write(to_csv(store))
         return
     env = {k: os.environ.get(k, "") for k in ("SALES_DESK_AGENT_TOKEN", "SALES_DESK_DIGEST_TOKEN", "SALES_DESK_ADMIN_TOKEN",
-                                              "SALES_DESK_UNSUB_SECRET", "RESEND_WEBHOOK_SECRET", "RESEND_DIGEST_KEY")}
+                                              "SALES_DESK_UNSUB_SECRET", "RESEND_WEBHOOK_SECRET", "RESEND_API_KEY", "RESEND_DIGEST_KEY")}
     for k in ("SALES_DESK_AGENT_TOKEN", "SALES_DESK_DIGEST_TOKEN", "SALES_DESK_ADMIN_TOKEN", "SALES_DESK_UNSUB_SECRET", "RESEND_WEBHOOK_SECRET"):
         if len(env[k]) < 16:
             sys.exit("sales_desk: %s must be set (at least 16 characters)" % k)

@@ -9,7 +9,7 @@
     {"text": "A volary boots and reports healthy in about 7 seconds on a Linux PC with KVM", "value": "7 seconds", "measured": "2026-12-21, volent-cli README, Linux x86_64 KVM"}
   ],
   "story": "Start a company run by agents: agents do the work, you approve the moves that matter (money, data, email), and every run leaves a signed record anyone can check.",
-  "sender": {"from": "Vin Patel <vin@outreach.volent.dev>", "reply_to": "vin@outreach.volent.dev", "name": "Vin Patel, VOLENT", "postal_address": "POSTAL ADDRESS NOT SET: fill in before go-live"},
+  "sender": {"from": "Vin Patel <vin@outreach.volent.dev>", "reply_to": "vin@outreach.volent.dev", "name": "Vin Patel, VOLENT", "postal_address": "POSTAL_ADDRESS_TODO"},
   "public_url": "https://sales-desk.volent.dev",
   "unsubscribe_mailto": "unsubscribe@outreach.volent.dev",
   "digest_to": "DIGEST ADDRESS NOT SET",

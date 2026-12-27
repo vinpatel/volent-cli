@@ -5,18 +5,18 @@ sending at volume, and again before emailing a new country.
 
 ## Daily
 
-1. **Morning (after 07:05 UTC).** Drafts are ready. Nothing has been sent.
-2. **Afternoon (14:05 UTC).** The sender asks for approval of each email. Read every one in the
-   approval queue (Control's Waiting lane, or `GET /v1/approvals`). Approve only if the person is a
-   real fit, the personal line is true and the email is one you would write yourself. Reject
-   anything else; a rejected send stops that run. A run lasts at most one hour (the volary's
-   limit), so approve within the hour; drafts not sent wait for the next day's run.
-3. **Follow-ups (14:35 UTC).** Same check. One follow-up per prospect, never more.
-4. **Digest.** Read it: sent, replies, meetings asked, unsubscribes, spend, pending approvals.
-   Answer replies yourself, from your own inbox.
+1. **Morning (after 07:20 UTC).** First emails and follow-ups are drafted and waiting in the
+   desk's outbox. Nothing has been sent.
+2. **Whenever you have time.** Open each review link in the daily digest (or list the outbox with
+   the desk's admin API). Approve only if the person is a real fit, the personal line is true and
+   the email is one you would write yourself. Reject anything else. There is no deadline: a draft
+   waits until you decide. The sender sends approved emails within 15 minutes, up to the daily cap;
+   what is over the cap goes the next day.
+3. **Digest.** Read it: sent, replies, meetings asked, unsubscribes, spend, and the drafts waiting
+   for you. Answer replies yourself, from your own inbox.
 
-Stop everything: set the sender's and follow-up's budgets to $0 (`PUT /v1/system/budgets`) or
-delete the two agents. Export the CRM any time: `GET /api/export.csv` on the desk (admin token)
+Stop everything: set the sender's budget to $0 (`PUT /v1/system/budgets`) or delete the sender
+agent. Approved emails stay in the outbox and nothing is sent. Export the CRM any time: `GET /api/export.csv` on the desk (admin token)
 or `python3 -I desk/sales_desk.py export --data /data/sales`.
 
 ## Setup decisions
@@ -81,7 +81,7 @@ You remain responsible for what is sent on your behalf.
 
 ## What the engine never does
 
-- Send without a person's approval of that exact email.
+- Send without a person's approval of that exact email (the approval is bound to its sha256).
 - Email an address that unsubscribed, bounced or complained.
 - Follow up more than once, or after any reply.
 - Use the phrases "better than" or "fully autonomous", name competitors or partners, or state a

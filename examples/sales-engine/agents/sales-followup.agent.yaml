@@ -1,12 +1,13 @@
 # VOLENT sales engine: follow-up
-# Once, 4 days after a first email with no reply, drafts a short follow-up in the same thread and
-# sends it through Resend after Vin approves it again. Replies (the desk's signed Resend inbound
-# webhook), unsubscribes and bounces stop it. Follow-ups count toward the same daily cap.
+# Once, 4 days after a first email with no reply, drafts a short follow-up in the same thread. The
+# draft waits in the desk's outbox for Vin's approval like every other email, and the sender sends
+# it after that. Replies (the desk's signed Resend inbound webhook), unsubscribes and bounces stop
+# it. Follow-ups count toward the same daily cap.
 apiVersion: volent/v1
 kind: Agent
 metadata:
   name: sales-followup
-  labels: {app: sales-engine, lane: waiting}
+  labels: {app: sales-engine, lane: goals}
 spec:
   class: worker
   model:
@@ -18,10 +19,8 @@ spec:
     2. Call save_draft with kind "followup" and a body of at most 50 plain
        words: a polite nudge about the first email, one question, no numbers,
        no "better than", no competitor names, never "fully autonomous", no
-       unsubscribe line. The desk answers with the email to send.
-    3. Call resend_send with that email exactly. A person must approve it.
-    4. Call record_sent with the draft_id and the id Resend returned.
-    Answer with the count sent.
+       unsubscribe line. The draft waits for Vin's approval.
+    Answer with the count drafted.
   tools:
     - name: next_followup
       kind: http
@@ -32,7 +31,7 @@ spec:
       parameters: {type: object, properties: {}}
     - name: save_draft
       kind: http
-      description: "Save the follow-up draft; the desk checks it, adds the footer and answers with the email to send."
+      description: "Save the follow-up draft in the outbox; the desk checks it and adds the footer. Sends nothing."
       capability: sales-desk
       request: {method: POST, url: "https://{{DESK_HOST}}/api/write/draft"}
       auth: {secret: sales_desk_token, header: Authorization, scheme: Bearer}
@@ -44,35 +43,8 @@ spec:
           subject: {type: string, maxLength: 90}
           body: {type: string, maxLength: 800}
         required: [prospect_id, kind, subject, body]
-    - name: resend_send
-      kind: http
-      description: "Send one email with Resend, exactly as the desk prepared it. Held until a person approves it."
-      capability: resend
-      request: {method: POST, url: "https://{{RESEND_HOST}}/emails"}
-      auth: {secret: resend_key, header: Authorization, scheme: Bearer}
-      parameters:
-        type: object
-        properties:
-          from: {type: string}
-          to: {type: array, items: {type: string}, maxItems: 1}
-          reply_to: {type: string}
-          subject: {type: string, maxLength: 120}
-          text: {type: string, maxLength: 4000}
-          headers: {type: object}
-          tags: {type: array, maxItems: 4}
-        required: [from, to, subject, text, headers, tags]
-    - name: record_sent
-      kind: http
-      description: "Tell the desk a draft was sent, with the Resend email id (the receipt)."
-      capability: sales-desk
-      request: {method: POST, url: "https://{{DESK_HOST}}/api/send/record"}
-      auth: {secret: sales_desk_token, header: Authorization, scheme: Bearer}
-      parameters: {type: object, properties: {draft_id: {type: string}, resend_id: {type: string}}, required: [draft_id, resend_id]}
   triggers:
     - kind: schedule
       cron: "{{CRON}}"
-      input: "Send today's follow-ups."
-  approval:
-    required_for: ["tool:resend_send"]
-    timeout_hours: 1
-  loop: {max_iterations: 64, max_tool_calls_per_turn: 1, timeout_ms: 3600000, max_run_tokens: 300000, max_tokens: 1024, sampling: {temperature: 0.3}}
+      input: "Draft today's follow-ups."
+  loop: {max_iterations: 30, max_tool_calls_per_turn: 1, timeout_ms: 1800000, max_run_tokens: 200000, max_tokens: 1024, sampling: {temperature: 0.3}}

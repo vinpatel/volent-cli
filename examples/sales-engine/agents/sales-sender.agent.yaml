@@ -1,14 +1,16 @@
 # VOLENT sales engine: sender
-# Sends the drafted first emails through Resend, ONE AT A TIME, and every send waits for Vin's
-# approval in the volary's approval queue (the Waiting lane). The desk hands out a draft only
-# while today's count is under the daily cap (20) and only if the address is not on the
-# suppression list. Resend's key stays in the volary's vault, bound to Resend's host; the model
-# never sees it. The volary's Idempotency-Key header means a resumed run never sends twice.
+# Sends only emails Vin has approved in the sales desk's outbox, one at a time. Drafts wait there
+# for as long as it takes (an approval is not tied to a run, so the volary's one-hour run limit no
+# longer matters); this agent runs every 15 minutes and sends whatever was approved since. The
+# desk recomputes each email's sha256 and sends it only if it is exactly what Vin approved, under
+# the daily cap (20) and not to a suppressed address. The Resend key is held by the desk, not by
+# the volary. Each send's Resend id comes back as the receipt, kept in this agent's journal and
+# in the signed record.
 apiVersion: volent/v1
 kind: Agent
 metadata:
   name: sales-sender
-  labels: {app: sales-engine, lane: waiting}
+  labels: {app: sales-engine, lane: done}
 spec:
   class: worker
   model:
@@ -17,48 +19,26 @@ spec:
   instructions: |
     Repeat until next_send answers done:
     1. Call next_send.
-    2. Call resend_send with its email fields exactly as given (from, to,
-       reply_to, subject, text, headers, tags). A person must approve it.
-    3. Call record_sent with the draft_id and the id Resend returned.
-    Never change an email, never send one the desk did not give you, never
-    send twice. Answer with the count sent and the desk's reason for stopping.
+    2. Call dispatch with the draft_id it gave.
+    Never send anything next_send did not give you. Answer with the count
+    sent and the desk's reason for stopping.
   tools:
     - name: next_send
       kind: http
-      description: "The next drafted email to send, ready for Resend; or done (daily cap reached or nothing to send)."
+      description: "The next email a person approved that may go now; or done (nothing approved, or the daily cap reached)."
       capability: sales-desk
       request: {method: POST, url: "https://{{DESK_HOST}}/api/send/next"}
       auth: {secret: sales_desk_token, header: Authorization, scheme: Bearer}
       parameters: {type: object, properties: {}}
-    - name: resend_send
+    - name: dispatch
       kind: http
-      description: "Send one email with Resend, exactly as the desk prepared it. Held until a person approves it."
-      capability: resend
-      request: {method: POST, url: "https://{{RESEND_HOST}}/emails"}
-      auth: {secret: resend_key, header: Authorization, scheme: Bearer}
-      parameters:
-        type: object
-        properties:
-          from: {type: string}
-          to: {type: array, items: {type: string}, maxItems: 1}
-          reply_to: {type: string}
-          subject: {type: string, maxLength: 120}
-          text: {type: string, maxLength: 4000}
-          headers: {type: object}
-          tags: {type: array, maxItems: 4}
-        required: [from, to, subject, text, headers, tags]
-    - name: record_sent
-      kind: http
-      description: "Tell the desk a draft was sent, with the Resend email id (the receipt)."
+      description: "Send one approved email. The desk refuses anything not approved or changed since approval. Returns the Resend id (the receipt)."
       capability: sales-desk
-      request: {method: POST, url: "https://{{DESK_HOST}}/api/send/record"}
+      request: {method: POST, url: "https://{{DESK_HOST}}/api/send/dispatch"}
       auth: {secret: sales_desk_token, header: Authorization, scheme: Bearer}
-      parameters: {type: object, properties: {draft_id: {type: string}, resend_id: {type: string}}, required: [draft_id, resend_id]}
+      parameters: {type: object, properties: {draft_id: {type: string}}, required: [draft_id]}
   triggers:
     - kind: schedule
       cron: "{{CRON}}"
-      input: "Send today's approved first emails."
-  approval:
-    required_for: ["tool:resend_send"]
-    timeout_hours: 1
-  loop: {max_iterations: 64, max_tool_calls_per_turn: 1, timeout_ms: 3600000, max_run_tokens: 300000, max_tokens: 2048, sampling: {temperature: 0}}
+      input: "Send the approved emails."
+  loop: {max_iterations: 45, max_tool_calls_per_turn: 1, timeout_ms: 900000, max_run_tokens: 300000, max_tokens: 512, sampling: {temperature: 0}}

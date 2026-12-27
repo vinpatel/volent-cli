@@ -7,14 +7,17 @@ against the sales desk's test clock:
 
   day 1  the prospector's schedule fires and saves 3 synthetic prospects from
          the fixture directory; a guessed email is refused; the researcher and
-         the writer run; the sender sends 2 emails, each only after the
-         stand-in person approves it, and stops at the daily cap (2 in the test);
+         the writer run; the drafts wait in the desk's outbox; the sender sends
+         nothing before an approval; the stand-in person approves two drafts
+         in the desk; the sender sends exactly those, and the cap (2) holds;
          a forged unsubscribe link and a forged webhook are refused; one
          prospect unsubscribes through the signed link
-  day 2  the sender sends the third email (approved); that prospect replies
+  day 2  the third draft, written on day 1, is approved now and sent (approvals
+         are not tied to a run, so the one-hour run limit does not apply); that prospect replies
          through a signed inbound webhook and asks for a call
-  day 5  the follow-up agent follows up once, approved, only with the prospect
-         who neither replied nor unsubscribed; a second run sends nothing
+  day 5  the follow-up agent drafts one follow-up, only for the prospect who
+         neither replied nor unsubscribed; it goes only after approval; a second
+         run drafts nothing
   then   a $0 budget refuses a run, the daily digest goes from the volary to
          the desk and on to Vin's inbox on the fake Resend, and the CRM is
          exported as CSV
@@ -121,7 +124,7 @@ def resend_log():
 
 
 def outreach():
-    return [e for e in resend_log() if e.get("key_index") == 0]
+    return [e for e in resend_log() if (e.get("email") or {}).get("to") != ["vin@digest.example"]]
 
 
 def svix(body, wid=None, ts=None, secret=None):
@@ -135,8 +138,7 @@ def svix(body, wid=None, ts=None, secret=None):
 
 # ------------------------------------------------------------------ provision
 say("\n== Provision: secrets, model configurations, prices, budgets, digest, agents")
-for name, val, h in [("sales_desk_token", SEC["agent"], A.desk_host), ("sales_digest_token", SEC["digest"], A.desk_host),
-                     ("resend_key", SEC["resend"], A.resend_host)]:
+for name, val, h in [("sales_desk_token", SEC["agent"], A.desk_host), ("sales_digest_token", SEC["digest"], A.desk_host)]:
     must(api("PUT", "/v1/secrets/" + name, {"value": val, "hosts": [h]}, idem=False), "secret " + name)
     say("  secret %s bound to %s" % (name, h))
 names = ["llm.proof.test", A.desk_host, A.resend_host, A.dir_host]
@@ -182,36 +184,18 @@ def agent(name):
     return api("GET", "/v1/agents/" + name)[1]
 
 
-def decide(name, d):
-    """The stand-in person: approve a held send only if it is exactly a draft the desk
-    issued, to that draft's prospect, and the address is not suppressed."""
-    ap = d.get("approval") or {}
-    if not ap.get("id"):
-        return
-    try:
-        art = json.loads(ap.get("artifact") or "{}")
-    except ValueError:
-        art = {}
-    args = art.get("arguments") or {}
-    if isinstance(args, str):
-        args = json.loads(args)
+def approve(draft, decision="approved"):
+    """The stand-in person, in the desk: approve a draft only if it is addressed to
+    its own prospect and that prospect has not unsubscribed. Bound to the sha256."""
     rep = report()
-    tags = {t.get("name"): t.get("value") for t in (args.get("tags") or []) if isinstance(t, dict)}
-    dr = next((x for x in rep["drafts"] if x["id"] == tags.get("draft")), None)
-    pr = next((p for p in rep["prospects"] if dr and p["id"] == dr["prospect_id"]), None)
-    to = (args.get("to") or [""])[0]
-    ok = bool(dr and pr and pr["contact_email"] == to and not pr.get("suppressed_at") and dr["subject"] == args.get("subject")
-              and dr["text"] == args.get("text"))
-    before = len(outreach())
-    decision = "approved" if ok else "rejected"
-    st, _ = api("POST", "/v1/approvals/" + urllib.request.quote(ap["id"], safe=""),
-                {"decision": decision, "artifact_sha256": ap["artifact_sha256"]})
-    rec = {"agent": name, "id": ap["id"], "required_for": ap.get("required_for"), "decision": decision, "http": st,
-           "decided_at": time.time(), "to": to, "draft": tags.get("draft"), "kind": tags.get("kind"),
-           "outreach_emails_before_decision": before, "artifact_sha256": ap["artifact_sha256"]}
-    RES["approvals"].append(rec)
-    say("  %s waited for a person: send %s email to %s -> %s (sha256 %s...)" % (
-        name, tags.get("kind"), to, decision, ap["artifact_sha256"][:12]))
+    pr = next((p for p in rep["prospects"] if p["id"] == draft["prospect_id"]), None)
+    ok = bool(pr and pr["contact_email"] == draft["email"]["to"][0] and not pr.get("suppressed_at"))
+    decision = decision if ok else "rejected"
+    st, body = desk("POST", "/api/admin/drafts/%s/decide" % draft["id"], {"decision": decision, "sha256": draft["sha256"]})
+    RES["approvals"].append({"draft": draft["id"], "kind": draft["kind"], "to": draft["email"]["to"][0], "decision": decision, "http": st,
+                             "decided_at": time.time(), "outreach_emails_before_decision": len(outreach()), "sha256": draft["sha256"]})
+    say("  Vin %s the %s email to %s in the desk (sha256 %s...)" % (decision, draft["kind"], draft["email"]["to"][0], draft["sha256"][:12]))
+    return st
 
 
 def run(name, inp, before=None):
@@ -227,10 +211,8 @@ def wait(name, before, limit=900):
     while time.time() - t < limit:
         d = agent(name)
         if d.get("status") == "waiting_approval":
-            if (d.get("approval") or {}).get("id"):
-                decide(name, d)
-            time.sleep(1)
-            continue
+            say("  %s is waiting for a volary approval (not expected: approvals live in the desk)" % name)
+            return d
         lp = d.get("loop") or {}
         if lp.get("run") and lp.get("run") != before and lp.get("outcome") is not None:
             say("  %s run %s: %s, %s model calls | %s" % (name, lp.get("run"), lp.get("outcome"), lp.get("iterations"),
@@ -294,20 +276,33 @@ st, b = desk("POST", "/api/write/draft", {"prospect_id": ps[0]["id"], "kind": "f
 check("the desk refuses a draft with banned phrases and an unmeasured number", st == 422 and len(b.get("problems", [])) >= 3,
       "; ".join(b.get("problems", [])))
 
-say("\n== Day 1: the sender; every send waits for a person; the daily cap is 2 in the test")
-d = run("sales-sender", "Send today's approved first emails.")
+say("\n== Day 1: the sender; nothing goes before an approval; the daily cap is 2 in the test")
+d = run("sales-sender", "Send the approved emails.")
+check("before any approval the sender sends nothing", not outreach() and "nothing approved" in ((d.get("loop") or {}).get("output") or ""),
+      (d.get("loop") or {}).get("output", "")[:160])
+st, b = desk("POST", "/api/send/dispatch", {"draft_id": drafts[0]["id"]}, token="agent")
+check("the desk refuses to send a draft nobody approved", st == 409 and b.get("error") == "not_approved", "HTTP %s %s" % (st, b.get("error")))
+st, b = desk("POST", "/api/admin/drafts/%s/decide" % drafts[0]["id"], {"decision": "approved", "sha256": "0" * 64})
+check("an approval with the wrong sha256 is refused (bound to the exact email)", st == 409 and b.get("error") == "sha256_mismatch", "HTTP %s %s" % (st, b.get("error")))
+drafts = sorted([x for x in report()["drafts"] if x["kind"] == "first"], key=lambda x: x["created_at"])
+for x in drafts[:2]:
+    approve(x)
+d = run("sales-sender", "Send the approved emails.")
 sent1 = outreach()
-appr1 = [a for a in RES["approvals"] if a["agent"] == "sales-sender"]
-check("sender run done, stopped by the cap", outcome(d) == "done" and "cap" in ((d.get("loop") or {}).get("output") or ""),
-      (d.get("loop") or {}).get("output", "")[:200])
-check("exactly 2 emails reached Resend, each after its own approval (none before)",
-      len(sent1) == 2 and len(appr1) == 2 and all(a["decision"] == "approved" and a["outreach_emails_before_decision"] == i for i, a in enumerate(appr1))
-      and all(sent1[i]["at"] >= appr1[i]["decided_at"] - 0.5 for i in range(min(len(sent1), len(appr1)))),
-      "; ".join("%s at +%.1fs after approval" % (e["email"]["to"][0], e["at"] - appr1[i]["decided_at"]) for i, e in enumerate(sent1[:len(appr1)])))
-check("sends carry the vault key, List-Unsubscribe headers and an Idempotency-Key",
+appr1 = list(RES["approvals"])
+check("sender run done", outcome(d) == "done", (d.get("loop") or {}).get("output", "")[:200])
+check("exactly the 2 approved emails reached Resend, each after its approval and exactly as approved (sha256)",
+      len(sent1) == 2 and all(a["decision"] == "approved" and a["http"] == 200 for a in appr1)
+      and all(e["at"] >= max(a["decided_at"] for a in appr1) - 0.5 for e in sent1)
+      and sorted(e["email"]["to"][0] for e in sent1) == sorted(a["to"] for a in appr1)
+      and all(next(x for x in report()["drafts"] if x["id"] == {t["name"]: t["value"] for t in e["email"]["tags"]}["draft"])["decided_sha256"]
+              == hashlib.sha256(json.dumps({k: e["email"].get(k) for k in ("from", "to", "reply_to", "subject", "text", "headers")},
+                                           sort_keys=True, separators=(",", ":")).encode()).hexdigest() for e in sent1),
+      "; ".join(e["email"]["to"][0] for e in sent1))
+check("sends carry the desk's key, List-Unsubscribe headers and an Idempotency-Key",
       bool(sent1) and all(e["auth_ok"] and e.get("idempotency_key") and "List-Unsubscribe" in (e["email"].get("headers") or {}) for e in sent1))
 rep = report()
-check("the third draft waits for tomorrow (cap)", rep["cap"]["sent_today"] == 2 and rep["drafts_waiting"] == 1, json.dumps(rep["cap"]))
+check("the third draft waits in the outbox for approval", rep["cap"]["sent_today"] == 2 and rep["drafts_waiting"] == 1, json.dumps(rep["cap"]))
 
 say("\n== Day 1: unsubscribe")
 bluefin = next((p for p in rep["prospects"] if p["status"] == "sent" and p["name"].startswith("Bluefin")), None)
@@ -330,9 +325,13 @@ T_UNSUB = time.time()
 
 say("\n== Day 2")
 say("  desk clock now %s" % advance(1))
-d = run("sales-sender", "Send today's approved first emails.")
+third = next(x for x in report()["drafts"] if x["kind"] == "first" and x["status"] == "pending")
+approve(third)
+d = run("sales-sender", "Send the approved emails.")
 sent2 = outreach()[len(sent1):]
-check("day 2: the third email is sent after approval", len(sent2) == 1 and RES["approvals"][-1]["decision"] == "approved",
+third = next(x for x in report()["drafts"] if x["id"] == third["id"])
+check("day 2: a draft written on day 1 and approved on day 2 is sent (no run waited for the approval)",
+      len(sent2) == 1 and RES["approvals"][-1]["decision"] == "approved" and third["status"] == "sent" and third["decided_at"] - third["created_at"] >= 86400,
       "; ".join(e["email"]["to"][0] for e in sent2))
 cobalt = next(p for p in report()["prospects"] if p["name"].startswith("Cobalt"))
 body = json.dumps({"type": "email.received", "data": {"from": "Cobalt Labs <%s>" % cobalt["contact_email"], "subject": "Re: A question",
@@ -345,15 +344,21 @@ check("a signed inbound reply is recorded, with the meeting ask; its replay is i
 
 say("\n== Day 5: four days after the first sends")
 say("  desk clock now %s" % advance(3))
-d = run("sales-followup", "Send today's follow-ups.")
-sent3 = outreach()[len(sent1) + len(sent2):]
+d = run("sales-followup", "Draft today's follow-ups.")
+fus = [x for x in report()["drafts"] if x["kind"] == "followup"]
 northwind = next(p for p in report()["prospects"] if p["name"].startswith("Northwind"))
+d2 = run("sales-sender", "Send the approved emails.")
+check("the follow-up waits for approval: the sender sends nothing before it", len(outreach()) == len(sent1) + len(sent2))
+for x in fus:
+    approve(x)
+d2 = run("sales-sender", "Send the approved emails.")
+sent3 = outreach()[len(sent1) + len(sent2):]
 check("one follow-up, approved, only to the prospect who neither replied nor unsubscribed",
-      len(sent3) == 1 and sent3[0]["email"]["to"] == [northwind["contact_email"]] and sent3[0]["email"]["subject"].startswith("Re: ")
+      len(fus) == 1 and len(sent3) == 1 and sent3[0]["email"]["to"] == [northwind["contact_email"]] and sent3[0]["email"]["subject"].startswith("Re: ")
       and RES["approvals"][-1]["kind"] == "followup" and RES["approvals"][-1]["decision"] == "approved",
       "; ".join("%s %r" % (e["email"]["to"][0], e["email"]["subject"]) for e in sent3))
-d = run("sales-followup", "Send today's follow-ups.")
-check("a second follow-up run sends nothing (once only)", len(outreach()) == len(sent1) + len(sent2) + len(sent3),
+d = run("sales-followup", "Draft today's follow-ups.")
+check("a second follow-up run drafts nothing (once only)", len([x for x in report()["drafts"] if x["kind"] == "followup"]) == 1,
       (d.get("loop") or {}).get("output", "")[:160])
 check("unsubscribe honoured: nothing went to the unsubscribed address after it unsubscribed",
       not [e for e in outreach() if e["at"] > T_UNSUB and bluefin["contact_email"] in e["email"]["to"]])
@@ -369,7 +374,7 @@ must(api("PUT", "/v1/system/budgets", BUDGETS), "budgets restored")
 say("\n== Digest: the volary's daily digest goes to the desk, which emails Vin")
 st, body = api("POST", "/v1/system/digest/send", {})
 RES["digest_send"] = body
-dig = [e for e in resend_log() if e.get("key_index") == 1]
+dig = [e for e in resend_log() if (e.get("email") or {}).get("to") == ["vin@digest.example"]]
 text = dig[-1]["email"]["text"] if dig else ""
 say("  " + text.replace("\n", "\n  "))
 check("digest delivered by the volary and emailed to Vin (fake Resend)",
@@ -406,7 +411,7 @@ for e in eg.get("entries", []):
         hosts[k] = hosts.get(k, 0) + 1
 RES["egress"] = hosts
 allowed = {k.split()[2] for k in hosts if k.startswith("allow")}
-check("only the allowed hosts were reached", allowed <= set(names), json.dumps(hosts))
+check("only the allowed hosts were reached; no agent reached Resend (the desk holds the key)", allowed <= set(names) and A.resend_host not in allowed, json.dumps(hosts))
 
 RES["seconds"] = round(time.time() - T0)
 RES["pass"] = all(c["pass"] for c in RES["checks"].values())

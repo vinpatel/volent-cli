@@ -341,8 +341,7 @@
   {
    "tools": [
     "next_send",
-    "resend_send",
-    "record_sent"
+    "dispatch"
    ],
    "steps": [
     {
@@ -350,30 +349,13 @@
      "args": {}
     },
     {
-     "tool": "resend_send",
+     "tool": "dispatch",
      "args": {
-      "from": "{{r-1.email.from}}",
-      "to": "{{r-1.email.to}}",
-      "reply_to": "{{r-1.email.reply_to}}",
-      "subject": "{{r-1.email.subject}}",
-      "text": "{{r-1.email.text}}",
-      "headers": "{{r-1.email.headers}}",
-      "tags": "{{r-1.email.tags}}"
+      "draft_id": "{{r-1.draft_id}}"
      },
      "when": {
       "result": -1,
-      "contains": "draft_id"
-     }
-    },
-    {
-     "tool": "record_sent",
-     "args": {
-      "draft_id": "{{r-2.draft_id}}",
-      "resend_id": "{{r-1.id}}"
-     },
-     "when": {
-      "result": -1,
-      "contains": "\"id\""
+      "contains": "\"draft_id\""
      }
     },
     {
@@ -381,34 +363,17 @@
      "args": {},
      "when": {
       "result": -1,
-      "contains": "recorded"
+      "contains": "\"sent\""
      }
     },
     {
-     "tool": "resend_send",
+     "tool": "dispatch",
      "args": {
-      "from": "{{r-1.email.from}}",
-      "to": "{{r-1.email.to}}",
-      "reply_to": "{{r-1.email.reply_to}}",
-      "subject": "{{r-1.email.subject}}",
-      "text": "{{r-1.email.text}}",
-      "headers": "{{r-1.email.headers}}",
-      "tags": "{{r-1.email.tags}}"
+      "draft_id": "{{r-1.draft_id}}"
      },
      "when": {
       "result": -1,
-      "contains": "draft_id"
-     }
-    },
-    {
-     "tool": "record_sent",
-     "args": {
-      "draft_id": "{{r-2.draft_id}}",
-      "resend_id": "{{r-1.id}}"
-     },
-     "when": {
-      "result": -1,
-      "contains": "\"id\""
+      "contains": "\"draft_id\""
      }
     },
     {
@@ -416,34 +381,17 @@
      "args": {},
      "when": {
       "result": -1,
-      "contains": "recorded"
+      "contains": "\"sent\""
      }
     },
     {
-     "tool": "resend_send",
+     "tool": "dispatch",
      "args": {
-      "from": "{{r-1.email.from}}",
-      "to": "{{r-1.email.to}}",
-      "reply_to": "{{r-1.email.reply_to}}",
-      "subject": "{{r-1.email.subject}}",
-      "text": "{{r-1.email.text}}",
-      "headers": "{{r-1.email.headers}}",
-      "tags": "{{r-1.email.tags}}"
+      "draft_id": "{{r-1.draft_id}}"
      },
      "when": {
       "result": -1,
-      "contains": "draft_id"
-     }
-    },
-    {
-     "tool": "record_sent",
-     "args": {
-      "draft_id": "{{r-2.draft_id}}",
-      "resend_id": "{{r-1.id}}"
-     },
-     "when": {
-      "result": -1,
-      "contains": "\"id\""
+      "contains": "\"draft_id\""
      }
     },
     {
@@ -451,34 +399,17 @@
      "args": {},
      "when": {
       "result": -1,
-      "contains": "recorded"
+      "contains": "\"sent\""
      }
     },
     {
-     "tool": "resend_send",
+     "tool": "dispatch",
      "args": {
-      "from": "{{r-1.email.from}}",
-      "to": "{{r-1.email.to}}",
-      "reply_to": "{{r-1.email.reply_to}}",
-      "subject": "{{r-1.email.subject}}",
-      "text": "{{r-1.email.text}}",
-      "headers": "{{r-1.email.headers}}",
-      "tags": "{{r-1.email.tags}}"
+      "draft_id": "{{r-1.draft_id}}"
      },
      "when": {
       "result": -1,
-      "contains": "draft_id"
-     }
-    },
-    {
-     "tool": "record_sent",
-     "args": {
-      "draft_id": "{{r-2.draft_id}}",
-      "resend_id": "{{r-1.id}}"
-     },
-     "when": {
-      "result": -1,
-      "contains": "\"id\""
+      "contains": "\"draft_id\""
      }
     },
     {
@@ -486,34 +417,71 @@
      "args": {},
      "when": {
       "result": -1,
-      "contains": "recorded"
+      "contains": "\"sent\""
      }
     },
     {
-     "tool": "resend_send",
+     "tool": "dispatch",
      "args": {
-      "from": "{{r-1.email.from}}",
-      "to": "{{r-1.email.to}}",
-      "reply_to": "{{r-1.email.reply_to}}",
-      "subject": "{{r-1.email.subject}}",
-      "text": "{{r-1.email.text}}",
-      "headers": "{{r-1.email.headers}}",
-      "tags": "{{r-1.email.tags}}"
+      "draft_id": "{{r-1.draft_id}}"
      },
      "when": {
       "result": -1,
-      "contains": "draft_id"
+      "contains": "\"draft_id\""
      }
     },
     {
-     "tool": "record_sent",
+     "tool": "next_send",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "\"sent\""
+     }
+    },
+    {
+     "tool": "dispatch",
      "args": {
-      "draft_id": "{{r-2.draft_id}}",
-      "resend_id": "{{r-1.id}}"
+      "draft_id": "{{r-1.draft_id}}"
      },
      "when": {
       "result": -1,
-      "contains": "\"id\""
+      "contains": "\"draft_id\""
+     }
+    },
+    {
+     "tool": "next_send",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "\"sent\""
+     }
+    },
+    {
+     "tool": "dispatch",
+     "args": {
+      "draft_id": "{{r-1.draft_id}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "\"draft_id\""
+     }
+    },
+    {
+     "tool": "next_send",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "\"sent\""
+     }
+    },
+    {
+     "tool": "dispatch",
+     "args": {
+      "draft_id": "{{r-1.draft_id}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "\"draft_id\""
      }
     }
    ],
@@ -522,9 +490,7 @@
   {
    "tools": [
     "next_followup",
-    "save_draft",
-    "resend_send",
-    "record_sent"
+    "save_draft"
    ],
    "steps": [
     {
@@ -545,38 +511,11 @@
      }
     },
     {
-     "tool": "resend_send",
-     "args": {
-      "from": "{{r-1.email.from}}",
-      "to": "{{r-1.email.to}}",
-      "reply_to": "{{r-1.email.reply_to}}",
-      "subject": "{{r-1.email.subject}}",
-      "text": "{{r-1.email.text}}",
-      "headers": "{{r-1.email.headers}}",
-      "tags": "{{r-1.email.tags}}"
-     },
-     "when": {
-      "result": -1,
-      "contains": "draft_id"
-     }
-    },
-    {
-     "tool": "record_sent",
-     "args": {
-      "draft_id": "{{r-2.draft_id}}",
-      "resend_id": "{{r-1.id}}"
-     },
-     "when": {
-      "result": -1,
-      "contains": "\"id\""
-     }
-    },
-    {
      "tool": "next_followup",
      "args": {},
      "when": {
       "result": -1,
-      "contains": "recorded"
+      "contains": "saved"
      }
     },
     {
@@ -593,38 +532,11 @@
      }
     },
     {
-     "tool": "resend_send",
-     "args": {
-      "from": "{{r-1.email.from}}",
-      "to": "{{r-1.email.to}}",
-      "reply_to": "{{r-1.email.reply_to}}",
-      "subject": "{{r-1.email.subject}}",
-      "text": "{{r-1.email.text}}",
-      "headers": "{{r-1.email.headers}}",
-      "tags": "{{r-1.email.tags}}"
-     },
-     "when": {
-      "result": -1,
-      "contains": "draft_id"
-     }
-    },
-    {
-     "tool": "record_sent",
-     "args": {
-      "draft_id": "{{r-2.draft_id}}",
-      "resend_id": "{{r-1.id}}"
-     },
-     "when": {
-      "result": -1,
-      "contains": "\"id\""
-     }
-    },
-    {
      "tool": "next_followup",
      "args": {},
      "when": {
       "result": -1,
-      "contains": "recorded"
+      "contains": "saved"
      }
     },
     {
@@ -641,38 +553,11 @@
      }
     },
     {
-     "tool": "resend_send",
-     "args": {
-      "from": "{{r-1.email.from}}",
-      "to": "{{r-1.email.to}}",
-      "reply_to": "{{r-1.email.reply_to}}",
-      "subject": "{{r-1.email.subject}}",
-      "text": "{{r-1.email.text}}",
-      "headers": "{{r-1.email.headers}}",
-      "tags": "{{r-1.email.tags}}"
-     },
-     "when": {
-      "result": -1,
-      "contains": "draft_id"
-     }
-    },
-    {
-     "tool": "record_sent",
-     "args": {
-      "draft_id": "{{r-2.draft_id}}",
-      "resend_id": "{{r-1.id}}"
-     },
-     "when": {
-      "result": -1,
-      "contains": "\"id\""
-     }
-    },
-    {
      "tool": "next_followup",
      "args": {},
      "when": {
       "result": -1,
-      "contains": "recorded"
+      "contains": "saved"
      }
     },
     {
@@ -686,37 +571,10 @@
       "kind": "followup",
       "subject": "Following up",
       "body": "Hi {{r-1.company}} team, checking that my note from earlier this week reached you. Is a short call useful, or should I stop here?\n\nVin"
-     }
-    },
-    {
-     "tool": "resend_send",
-     "args": {
-      "from": "{{r-1.email.from}}",
-      "to": "{{r-1.email.to}}",
-      "reply_to": "{{r-1.email.reply_to}}",
-      "subject": "{{r-1.email.subject}}",
-      "text": "{{r-1.email.text}}",
-      "headers": "{{r-1.email.headers}}",
-      "tags": "{{r-1.email.tags}}"
-     },
-     "when": {
-      "result": -1,
-      "contains": "draft_id"
-     }
-    },
-    {
-     "tool": "record_sent",
-     "args": {
-      "draft_id": "{{r-2.draft_id}}",
-      "resend_id": "{{r-1.id}}"
-     },
-     "when": {
-      "result": -1,
-      "contains": "\"id\""
      }
     }
    ],
-   "final": "Follow-ups finished. Desk's last answer: {{r-1}}"
+   "final": "Follow-ups drafted. Desk's last answer: {{r-1}}"
   }
  ]
 }
