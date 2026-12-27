@@ -1,0 +1,129 @@
+{
+ "scripts": [
+  {
+   "tools": [
+    "scan_site"
+   ],
+   "steps": [
+    {
+     "tool": "scan_site",
+     "args": {
+      "site": "https://aeorank.dev"
+     }
+    },
+    {
+     "tool": "scan_site",
+     "args": {
+      "site": "https://volent.dev"
+     }
+    },
+    {
+     "tool": "scan_site",
+     "args": {
+      "site": "https://sumhealth.org"
+     }
+    }
+   ],
+   "final": "https://aeorank.dev {{r0.score}}/100 ({{r0.grade}}), change {{r0.delta}}, fixable: {{r0.fixable}}\nhttps://volent.dev {{r1.score}}/100 ({{r1.grade}}), change {{r1.delta}}, fixable: {{r1.fixable}}\nhttps://sumhealth.org {{r2.score}}/100 ({{r2.grade}}), change {{r2.delta}}, fixable: {{r2.fixable}}"
+  },
+  {
+   "tools": [
+    "next_fix",
+    "github_get_branch",
+    "github_create_tree",
+    "github_create_commit",
+    "github_create_branch",
+    "github_open_pr",
+    "report_fix"
+   ],
+   "steps": [
+    {
+     "tool": "next_fix",
+     "args": {}
+    },
+    {
+     "tool": "github_get_branch",
+     "args": {
+      "owner": "{{r0.fix.owner}}",
+      "repo": "{{r0.fix.repo}}",
+      "branch": "{{r0.fix.base}}"
+     },
+     "when": {
+      "result": 0,
+      "contains": "\"tree\""
+     }
+    },
+    {
+     "tool": "github_create_tree",
+     "args": {
+      "owner": "{{r0.fix.owner}}",
+      "repo": "{{r0.fix.repo}}",
+      "base_tree": "{{r1.commit.commit.tree.sha}}",
+      "tree": "{{r0.fix.tree}}"
+     },
+     "when": {
+      "result": 0,
+      "contains": "\"tree\""
+     }
+    },
+    {
+     "tool": "github_create_commit",
+     "args": {
+      "owner": "{{r0.fix.owner}}",
+      "repo": "{{r0.fix.repo}}",
+      "message": "{{r0.fix.commit_message}}",
+      "tree": "{{r2.sha}}",
+      "parents": [
+       "{{r1.commit.sha}}"
+      ]
+     },
+     "when": {
+      "result": 0,
+      "contains": "\"tree\""
+     }
+    },
+    {
+     "tool": "github_create_branch",
+     "args": {
+      "owner": "{{r0.fix.owner}}",
+      "repo": "{{r0.fix.repo}}",
+      "ref": "refs/heads/{{r0.fix.branch}}",
+      "sha": "{{r3.sha}}"
+     },
+     "when": {
+      "result": 0,
+      "contains": "\"tree\""
+     }
+    },
+    {
+     "tool": "github_open_pr",
+     "args": {
+      "owner": "{{r0.fix.owner}}",
+      "repo": "{{r0.fix.repo}}",
+      "title": "{{r0.fix.pr.title}}",
+      "head": "{{r0.fix.branch}}",
+      "base": "{{r0.fix.base}}",
+      "body": "{{r0.fix.pr.body}}"
+     },
+     "when": {
+      "result": 0,
+      "contains": "\"tree\""
+     }
+    },
+    {
+     "tool": "report_fix",
+     "args": {
+      "fix_id": "{{r0.fix.id}}",
+      "status": "pr_opened",
+      "pr_url": "{{r5.html_url}}"
+     },
+     "when": {
+      "result": 0,
+      "contains": "\"tree\""
+     }
+    }
+   ],
+   "final": "fix {{r0.fix.id}} ({{r0.fix.kind}} on {{r0.fix.site}}): pull request {{r5.html_url}}"
+  }
+ ]
+}

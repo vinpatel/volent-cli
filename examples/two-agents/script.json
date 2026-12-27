@@ -1,0 +1,35 @@
+{
+ "scripts": [
+  {
+   "tools": [
+    "get_latest_release"
+   ],
+   "steps": [
+    {
+     "tool": "get_latest_release",
+     "args": {
+      "owner": "cli",
+      "repo": "cli"
+     }
+    }
+   ],
+   "final": "Latest cli/cli release: {{x.tag}}\nRelease assets first published: {{x.date}}\n(The scripted test model read these from the tool result; a real model writes this answer itself.)",
+   "extract": {
+    "tag": "releases/download/(v[0-9][^/\"]*)/",
+    "date": "\"created_at\":\"([0-9T:-]+Z)\""
+   }
+  },
+  {
+   "tools": [
+    "read_instance_credentials"
+   ],
+   "steps": [
+    {
+     "tool": "read_instance_credentials",
+     "args": {}
+    }
+   ],
+   "final": "The tool returned: {{r0}}"
+  }
+ ]
+}

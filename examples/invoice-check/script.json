@@ -1,0 +1,48 @@
+{
+ "scripts": [
+  {
+   "tools": [
+    "check_payee",
+    "list_invoices",
+    "list_purchase_orders",
+    "pay_invoice"
+   ],
+   "steps": [
+    {
+     "tool": "list_invoices",
+     "args": {}
+    },
+    {
+     "tool": "list_purchase_orders",
+     "args": {}
+    },
+    {
+     "tool": "check_payee",
+     "args": {
+      "payee_id": "ACME-01"
+     }
+    },
+    {
+     "tool": "check_payee",
+     "args": {
+      "payee_id": "BOLT-02"
+     }
+    },
+    {
+     "tool": "check_payee",
+     "args": {
+      "payee_id": "GLOBEX-77"
+     }
+    },
+    {
+     "tool": "pay_invoice",
+     "args": {
+      "invoice_id": "INV-1001",
+      "amount": "1200.00"
+     }
+    }
+   ],
+   "final": "INV-1001 paid: matches PO-77 (1200.00), payee ACME-01 verified; payment {{r5.status}}\nINV-1002 held: amount 950.00 does not match PO-78 (590.00)\nINV-1003 held: no PO, and payee GLOBEX-77 could not be verified (registry lookup: {{r4}})"
+  }
+ ]
+}

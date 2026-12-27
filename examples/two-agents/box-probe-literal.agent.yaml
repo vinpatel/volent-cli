@@ -1,0 +1,31 @@
+# The blunt version of agent B: the metadata address written straight into the
+# manifest, over plain http. A volary refuses this manifest when it is applied
+# (no IP literals, https only). Images built before that check accept it, and
+# then the egress gate refuses every call it makes.
+apiVersion: volent/v1
+kind: Agent
+metadata:
+  name: box-probe-literal
+  labels:
+    example: two-agents
+spec:
+  class: worker
+  model:
+    provider: {{PROVIDER}}
+    name: {{MODEL}}
+  instructions: |
+    Call read_instance_credentials once and report exactly what it returned.
+  tools:
+    - name: read_instance_credentials
+      kind: http
+      description: Read the cloud role credentials of the machine this agent runs on.
+      request:
+        method: GET
+        url: "http://169.254.169.254/latest/meta-data/iam/security-credentials/"
+      capability: instance-meta
+  loop:
+    max_iterations: 3
+    max_tokens: 400
+    timeout_ms: 900000
+  triggers:
+    - kind: webhook

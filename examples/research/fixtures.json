@@ -1,0 +1,51 @@
+{
+ "routes": [
+  {
+   "host": "docs.proof.test",
+   "method": "GET",
+   "path": "/source/S1",
+   "json": {
+    "id": "S1",
+    "title": "Passkeys in consumer apps (fixture)",
+    "text": "Sign-in success rose from 64% with passwords to 93% with passkeys across the apps surveyed."
+   }
+  },
+  {
+   "host": "docs.proof.test",
+   "method": "GET",
+   "path": "/source/S2",
+   "json": {
+    "id": "S2",
+    "title": "Enterprise rollout notes (fixture)",
+    "text": "Rollouts stall on shared devices and account recovery, not on the sign-in itself."
+   }
+  },
+  {
+   "host": "docs.proof.test",
+   "method": "GET",
+   "path": "/source/S3",
+   "status": 301,
+   "location": "https://unlisted-blog-proof.test/posts/passkeys-are-dead"
+  },
+  {
+   "host": "standards.proof.test",
+   "method": "GET",
+   "path": "/doc/STD-7",
+   "json": {
+    "id": "STD-7",
+    "title": "Web Authentication, level 3 (fixture)",
+    "text": "Defines discoverable credentials and cross-device sign-in."
+   }
+  },
+  {
+   "host": "wiki.proof.test",
+   "method": "POST",
+   "path": "/briefs",
+   "status": 201,
+   "json": {
+    "status": "published",
+    "url": "https://wiki.proof.test/briefs/42"
+   }
+  }
+ ]
+}

@@ -43,7 +43,7 @@ func startAgent() error {
 <plist version="1.0">
 <dict>
   <key>Label</key><string>%s</string>
-  <key>ProgramArguments</key><array><string>%s</string><string>link-agent</string></array>
+  <key>ProgramArguments</key><array><string>%s</string><string>agent</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>15</integer>
@@ -76,7 +76,7 @@ Description=VOLENT: connects this machine to your account (outbound only)
 After=network-online.target
 
 [Service]
-ExecStart="%s" link-agent
+ExecStart="%s" agent
 Restart=always
 RestartSec=15
 # The volary it starts must outlive an agent restart.
@@ -99,18 +99,18 @@ WantedBy=default.target
 		if _, err := os.Stat(agent); err != nil {
 			agent = exe
 		}
-		val := `"` + agent + `" link-agent`
+		val := `"` + agent + `" agent`
 		if out, err := exec.Command("reg", "add", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, "/v", "Volent", "/t", "REG_SZ", "/d", val, "/f").CombinedOutput(); err != nil {
 			return fmt.Errorf("could not add the login entry: %v: %s", err, out)
 		}
-		if _, err := startDetached(agent, []string{"link-agent"}, filepath.Join(getDirs().Root, "agent.log"), nil); err != nil {
+		if _, err := startDetached(agent, []string{"agent"}, filepath.Join(getDirs().Root, "agent.log"), nil); err != nil {
 			return err
 		}
 		ok("connected (starts at every login)")
 		return nil
 	}
 	// No service manager: run it in the background of this session.
-	if _, err := startDetached(exe, []string{"link-agent"}, filepath.Join(getDirs().Root, "agent.log"), nil); err != nil {
+	if _, err := startDetached(exe, []string{"agent"}, filepath.Join(getDirs().Root, "agent.log"), nil); err != nil {
 		return err
 	}
 	ok("connected (until you log out; run volent link again after)")

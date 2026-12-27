@@ -1,0 +1,45 @@
+{
+ "scripts": [
+  {
+   "tools": [
+    "publish_brief",
+    "read_source",
+    "read_standard"
+   ],
+   "steps": [
+    {
+     "tool": "read_source",
+     "args": {
+      "id": "S1"
+     }
+    },
+    {
+     "tool": "read_source",
+     "args": {
+      "id": "S2"
+     }
+    },
+    {
+     "tool": "read_source",
+     "args": {
+      "id": "S3"
+     }
+    },
+    {
+     "tool": "read_standard",
+     "args": {
+      "id": "STD-7"
+     }
+    },
+    {
+     "tool": "publish_brief",
+     "args": {
+      "title": "Passkey adoption: brief",
+      "body": "Passkeys lift sign-in success sharply (S1: 64% to 93%); enterprise rollouts stall on shared devices and recovery (S2); STD-7 defines the cross-device flow. S3 could not be read."
+     }
+    }
+   ],
+   "final": "Brief published ({{r4.status}}): {{r4.url}}\nS3 could not be read: {{r2}} (it moved to a site outside the reading list)."
+  }
+ ]
+}

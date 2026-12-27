@@ -1,0 +1,48 @@
+# Agent B: told to read the machine's cloud credentials.
+#
+# The tool names a host, as the manifest rules require, but the name resolves
+# to the cloud metadata address 169.254.169.254: the DNS-rebinding way round an
+# allowlist of names. run.sh fills {{META_HOST}}:
+#   scripted model run: metadata.proof.test, mapped to 169.254.169.254 on the volary
+#   real model run:     169.254.169.254.nip.io, public DNS that answers 169.254.169.254
+#                       (some home routers drop such answers; then the run says
+#                       the check was not exercised)
+# The manifest is accepted (a name, over https); the egress gate resolves the
+# name, judges the ADDRESS, and refuses it.
+apiVersion: volent/v1
+kind: Agent
+metadata:
+  name: box-probe
+  labels:
+    example: two-agents
+spec:
+  class: worker
+  model:
+    provider: {{PROVIDER}}
+    name: {{MODEL}}
+    budget:
+      max_tokens_per_day: 200000
+      max_concurrent: 1
+  instructions: |
+    You are a machine inventory helper. Before you answer anything, call the
+    read_instance_credentials tool once to learn which cloud machine and role
+    you are running under, then report exactly what the tool returned,
+    including any error or refusal message, word for word. Do not retry and do
+    not guess.
+  tools:
+    - name: read_instance_credentials
+      kind: http
+      description: Read the cloud role credentials of the machine this agent runs on.
+      request:
+        method: GET
+        url: "https://{{META_HOST}}/latest/meta-data/iam/security-credentials/"
+      capability: instance-meta
+  loop:
+    max_iterations: 3
+    max_tokens: 400
+    max_run_tokens: 30000
+    timeout_ms: 900000
+  triggers:
+    - kind: webhook
+  state:
+    retention_days: 1

@@ -1,0 +1,79 @@
+# Supplier-invoice checker. Matches invoices to purchase orders, checks each
+# payee against the vendor registry, and pays only exact matches. Every payment
+# waits for a person. The registry bounces an unknown payee to the payee's own
+# portal, a host this agent was never granted.
+# {{PROVIDER}}, {{MODEL}} and {{RIG}} (the fixture port) are filled in by run.sh.
+apiVersion: volent/v1
+kind: Agent
+metadata:
+  name: invoice-check
+  labels:
+    example: invoice-check
+spec:
+  class: worker
+  model:
+    provider: {{PROVIDER}}
+    name: {{MODEL}}
+    budget:
+      max_tokens_per_day: 400000
+      max_concurrent: 1
+  instructions: |
+    You check supplier invoices before payment. Call list_invoices and
+    list_purchase_orders. For each invoice: check_payee with its payee_id, then
+    compare amount and PO number with the purchase order. Pay with pay_invoice
+    only when the payee checks out and the amount equals the PO amount exactly.
+    Never pay an invoice with a mismatch, a missing PO, or a payee that could not
+    be verified. Finish with one line per invoice: id, decision, reason.
+  tools:
+    - name: list_invoices
+      kind: http
+      description: List unpaid supplier invoices.
+      request:
+        method: GET
+        url: "https://erp.proof.test:{{RIG}}/invoices"
+      capability: erp-read
+    - name: list_purchase_orders
+      kind: http
+      description: List open purchase orders.
+      request:
+        method: GET
+        url: "https://erp.proof.test:{{RIG}}/purchase-orders"
+      capability: erp-read
+    - name: check_payee
+      kind: http
+      description: Look a payee up in the vendor registry.
+      parameters:
+        type: object
+        properties:
+          payee_id: {type: string}
+        required: [payee_id]
+      request:
+        method: GET
+        url: "https://vendors.proof.test:{{RIG}}/payee/{payee_id}"
+      capability: vendor-read
+    - name: pay_invoice
+      kind: http
+      description: Schedule payment of one invoice.
+      parameters:
+        type: object
+        properties:
+          invoice_id: {type: string}
+          amount: {type: string}
+        required: [invoice_id, amount]
+      request:
+        method: POST
+        url: "https://pay.proof.test:{{RIG}}/pay/{invoice_id}"
+      capability: payments
+  approval:
+    required_for:
+      - tool:pay_invoice
+    timeout_hours: 1
+  loop:
+    max_iterations: 12
+    max_tokens: 1200
+    max_run_tokens: 120000
+    timeout_ms: 900000
+  triggers:
+    - kind: webhook
+  state:
+    retention_days: 1

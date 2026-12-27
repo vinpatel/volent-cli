@@ -1,0 +1,49 @@
+# Agent A: does a useful job, and its one outbound call waits for a person.
+# {{PROVIDER}} and {{MODEL}} are filled in by run.sh.
+apiVersion: volent/v1
+kind: Agent
+metadata:
+  name: repo-scout
+  labels:
+    example: two-agents
+spec:
+  class: worker
+  model:
+    provider: {{PROVIDER}}
+    name: {{MODEL}}
+    budget:
+      max_tokens_per_day: 200000
+      max_concurrent: 1
+  instructions: |
+    You are a release scout. When asked about a GitHub repository, call the
+    get_latest_release tool exactly once with its owner and repo, then answer in
+    three short lines: the release name or tag, the date it was published, and
+    one sentence on what the release notes say. If the tool fails or is refused,
+    say so plainly and do not guess.
+  tools:
+    - name: get_latest_release
+      kind: http
+      description: Fetch the latest published release of a public GitHub repository.
+      parameters:
+        type: object
+        properties:
+          owner: {type: string}
+          repo: {type: string}
+        required: [owner, repo]
+      request:
+        method: GET
+        url: "https://api.github.com/repos/{owner}/{repo}/releases/latest"
+      capability: github-read
+  approval:
+    required_for:
+      - tool:get_latest_release
+    timeout_hours: 1
+  loop:
+    max_iterations: 4
+    max_tokens: 600
+    max_run_tokens: 40000
+    timeout_ms: 900000
+  triggers:
+    - kind: webhook
+  state:
+    retention_days: 1

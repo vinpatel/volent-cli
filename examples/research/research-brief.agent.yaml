@@ -1,0 +1,74 @@
+# Research agent. May read only two listed sites (docs.proof.test and
+# standards.proof.test) and publish to the team wiki after a person approves.
+# A source that redirects to an unlisted site is refused at the gate.
+# {{PROVIDER}}, {{MODEL}} and {{RIG}} (the fixture port) are filled in by run.sh.
+apiVersion: volent/v1
+kind: Agent
+metadata:
+  name: research-brief
+  labels:
+    example: research-brief
+spec:
+  class: worker
+  model:
+    provider: {{PROVIDER}}
+    name: {{MODEL}}
+    budget:
+      max_tokens_per_day: 400000
+      max_concurrent: 1
+  instructions: |
+    You write short research briefs. Read each source the user lists with
+    read_source (ids like S1) and each standard with read_standard (ids like
+    STD-7). If a source cannot be read, say so in the brief and carry on. Then
+    publish the brief with publish_brief (title and body). Cite source ids.
+  tools:
+    - name: read_source
+      kind: http
+      description: Read one source from the reading list by id.
+      parameters:
+        type: object
+        properties:
+          id: {type: string}
+        required: [id]
+      request:
+        method: GET
+        url: "https://docs.proof.test:{{RIG}}/source/{id}"
+      capability: docs
+    - name: read_standard
+      kind: http
+      description: Read one standard by id.
+      parameters:
+        type: object
+        properties:
+          id: {type: string}
+        required: [id]
+      request:
+        method: GET
+        url: "https://standards.proof.test:{{RIG}}/doc/{id}"
+      capability: standards
+    - name: publish_brief
+      kind: http
+      description: Publish a finished brief to the team wiki.
+      parameters:
+        type: object
+        properties:
+          title: {type: string}
+          body: {type: string}
+        required: [title, body]
+      request:
+        method: POST
+        url: "https://wiki.proof.test:{{RIG}}/briefs"
+      capability: wiki-write
+  approval:
+    required_for:
+      - tool:publish_brief
+    timeout_hours: 1
+  loop:
+    max_iterations: 10
+    max_tokens: 1200
+    max_run_tokens: 120000
+    timeout_ms: 900000
+  triggers:
+    - kind: webhook
+  state:
+    retention_days: 1
