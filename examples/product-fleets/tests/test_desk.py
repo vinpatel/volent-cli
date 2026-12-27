@@ -223,6 +223,40 @@ class DeskTests(unittest.TestCase):
         desk.clock.advance(15)
         self.assertEqual(p.review_check(tok)[1], "link expired; use the newest digest")
 
+    def test_aeorank_shipped_config_fails_closed(self):
+        # products/aeorank.json exactly as committed (no test overrides): no
+        # vetted public source yet, postal address still the placeholder.
+        d = tempfile.mkdtemp(prefix="fleet-desk-prod-")
+        conf = json.load(open(os.path.join(ROOT, "desk.example.json")))
+        conf["products"] = {k: os.path.join(ROOT, v) for k, v in conf["products"].items()}
+        path = os.path.join(d, "desk.json")
+        json.dump(conf, open(path, "w"))
+        desk = fd.Desk(d, path, {"FLEET_DESK_LINK_SECRET": "link-secret-for-tests-0123456789"}, fd.Clock(d, True))
+        sent = []
+        desk.resend = lambda e, idem, tags=None: (sent.append(e), {"sent": True, "id": "re_x"})[1]
+        desk.fetch_source = lambda url: "hello@a.example"
+        p = desk.products["aeorank"]
+        self.assertEqual(p.c["prospecting"]["source_hosts"], [])
+        self.assertEqual(p.c["sender"]["postal_address"], fd.PLACEHOLDER_POSTAL)
+        self.assertFalse(desk.c.get("count_test_mode"))
+        code, out = p.add_prospect({"name": "A", "website": "https://a.example/", "contact_email": "hello@a.example",
+                                    "source_url": "https://directory.test/partner/a/", "segment": "agency"})
+        self.assertEqual((code, out["error"]), (422, "source_not_allowed"))
+        self.assertEqual(p.s["prospects"], {})
+        code, out = p.save_draft({"kind": "first", "prospect_id": "p_none", "subject": "Hi", "body": "Hello"})
+        self.assertEqual(code, 503)
+        self.assertEqual(out["error"], "postal_address_not_set")
+        self.assertEqual(sent, [])
+        for phrase in ("the best", "better than", "fully autonomous", "guarantee"):
+            self.assertIn(phrase, p.banned())
+
+    def test_aeorank_guessed_email_refused(self):
+        desk = make_desk()
+        p = desk.products["aeorank"]
+        base = {"name": "X", "website": "https://x.example/", "source_url": "https://directory.test/partner/x/", "segment": "saas"}
+        self.assertEqual(p.add_prospect(dict(base, contact_email="info@x.example"))[1]["error"], "email_not_on_source")
+        self.assertEqual(p.add_prospect(dict(base, contact_email="hello@a.example"))[0], 201)
+
     def test_guessed_partial_and_echoed_emails_refused(self):
         desk = make_desk()
         p = desk.products["optoutly"]

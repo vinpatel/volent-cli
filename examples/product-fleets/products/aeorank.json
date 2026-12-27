@@ -6,10 +6,11 @@
  "story": "AEOrank scores how well AI answer engines can read and cite your site, and drafts the fixes (an llms.txt, crawler rules) as a pull request you approve.",
  "measured_facts": [
   {"text": "AEOrank checks 36 signals that answer engines use", "value": "36", "measured": "2026-12-26, aeorank-cli 0.1.2 scan output"},
-  {"text": "The Pro plan is $29 a month", "value": "$29", "measured": "2026-12-27, AEOrank Stripe setup (Pro $29/month)"},
-  {"text": "The Agency plan is $99 a month", "value": "$99", "measured": "2026-12-27, AEOrank Stripe setup (Agency $99/month)"}
+  {"text": "The Pro plan is $29 a month", "value": "$29", "measured": "2026-12-27, app.aeorank.dev /upgrade and apps/web/PRODUCTION_BILLING.md (Pro $29/month; live Stripe price not created yet)"},
+  {"text": "The Agency plan is $99 a month", "value": "$99", "measured": "2026-12-27, app.aeorank.dev /upgrade and apps/web/PRODUCTION_BILLING.md (Agency $99/month; live Stripe price not created yet)"}
  ],
- "banned_phrases": ["rank #1", "guaranteed traffic", "guarantee", "semrush", "ahrefs", "profound", "otterly"],
+ "_offer_comment": "Agent-run fixes price is NOT FINAL (Vin: $29/mo or $99 one-time; aeorank PR #43, AGENT_FIX_PRICING). Add it to measured_facts only after Vin picks; until then the lint refuses any draft that states it.",
+ "banned_phrases": ["rank #1", "guaranteed traffic", "guarantee", "semrush", "ahrefs", "profound", "otterly", "the best", "best-in-class", "best ", "fully automated"],
  "sender": {
   "outreach_from": "Vin Patel <vin@outreach.volent.dev>",
   "outreach_reply_to": "vin@outreach.volent.dev",
