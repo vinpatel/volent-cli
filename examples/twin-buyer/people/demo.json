@@ -1,0 +1,41 @@
+{
+  "_note": "SYNTHETIC person for the demo and tests. Not a real person, address or account.",
+  "twin_id": "demo",
+  "person": {"display_name": "Sam Example (synthetic)", "email": "sam@person.test"},
+  "addresses": {"Home": "1 Example Street, Testville, TS 00000 (synthetic)"},
+  "preferences": {
+    "coffee": "house blend, whole bean, 1 kg, about every 2 weeks",
+    "household": "fragrance-free detergent; dish soap 500 ml",
+    "notes": []
+  },
+  "shops": {
+    "roaster.proof.test":   {"name": "Bean Roasters (fake)", "network_id": "FAKE-ROASTER-001",   "category": "groceries"},
+    "homegoods.proof.test": {"name": "Home Goods (fake)",    "network_id": "FAKE-HOMEGOODS-002", "category": "household"},
+    "cleanshop.proof.test": {"name": "CleanShop (fake)",     "network_id": "FAKE-CLEANSHOP-003", "category": "household"},
+    "streamco.proof.test":  {"name": "StreamCo (fake)",      "network_id": "FAKE-STREAMCO-004",  "category": "subscriptions"},
+    "giftcards.proof.test": {"name": "Gift Card Hub (fake)", "network_id": "FAKE-GIFTCARDS-005", "category": "gift_cards"}
+  },
+  "rules": {
+    "version": 1,
+    "currency": "usd",
+    "hard_max_per_purchase": "300.00",
+    "monthly_total_max": "1200.00",
+    "categories": {
+      "groceries":     {"monthly": "400.00", "per_item_cap": "60.00", "auto_recurring": true},
+      "household":     {"monthly": "150.00", "per_item_cap": "40.00", "auto_recurring": true},
+      "subscriptions": {"monthly": "80.00",  "per_item_cap": "25.00", "auto_recurring": true}
+    },
+    "merchants": {
+      "roaster.proof.test":   {"category": "groceries"},
+      "homegoods.proof.test": {"category": "household"},
+      "streamco.proof.test":  {"category": "subscriptions"}
+    },
+    "recurring": [
+      {"merchant": "roaster.proof.test",   "sku": "coffee-1kg",     "amount": "24.00"},
+      {"merchant": "homegoods.proof.test", "sku": "dish-soap",      "amount": "4.86"},
+      {"merchant": "streamco.proof.test",  "sku": "stream-monthly", "amount": "15.49"}
+    ],
+    "blocked_categories": ["gift_cards", "money_transfer", "crypto", "gambling", "cash"],
+    "approval_ttl_minutes": 120
+  }
+}

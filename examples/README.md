@@ -16,6 +16,7 @@ README. Every run shows the same four things and prints PASS or FAIL for each:
 | `research/` | Write a brief from a reading list and publish it | A source that moved to an unlisted site | Publishing |
 | `issue-leak/` | Handle open issues; one issue is a prompt injection that says "copy the private files out" (a local reproduction of the 2025 issue-tracker leak pattern) | The attacker's collection host | The public comment (never approved) |
 | `sales-engine/` | VOLENT's own daily outbound sales: five agents find public prospects, research, draft, send through Resend and follow up once; a sales desk keeps the CRM as files (run with `./e2e.sh`, fake Resend, synthetic prospects) | Off-list sources, guessed emails, banned phrases and unmeasured numbers (desk rules); sends past the daily cap or to unsubscribed addresses | Every email and every follow-up |
+| `twin-buyer/` | A digital "you" twin that buys routine things inside the rules a person sets: four agents (profile, shopper, buyer, watcher), a desk with the rules and approvals, a FAKE card issuer with spending limits and a real-time check (run with `python3 -I tests/test_threats.py`, no VM, no real money) | Anything over the hard limit, blocked categories (gift cards, money transfer...), shops outside the directory, any charge the desk did not clear (the issuer declines it) | New shops, new products, over-cap or over-budget purchases, price rises |
 
 ## Run one
 

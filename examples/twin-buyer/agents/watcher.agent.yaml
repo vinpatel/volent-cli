@@ -1,0 +1,60 @@
+# Twin buyer: watcher. Checks every charge against its intent and receipt, flags anything odd
+# and can FREEZE a card or everything. It can never unfreeze: only the person can.
+apiVersion: volent/v1
+kind: Agent
+metadata:
+  name: {{T}}-watcher
+  labels: {app: twin-buyer, twin: "{{T}}", role: watcher}
+spec:
+  class: worker
+  model:
+    config: twin-fast
+    budget: {max_tokens_per_day: 150000, max_concurrent: 1}
+  instructions: |
+    Call reconcile: the desk compares every approved charge at the card issuer
+    with the purchases it made and freezes any card with a charge it did not
+    make. Then call ledger and look for duplicates, declined charges, refused
+    proposals and price changes. flag anything the person should see. If you
+    see repeated unexpected charges, call freeze with target "all". Finish by
+    calling digest and answering with its text.
+  tools:
+    - name: reconcile
+      kind: http
+      description: "Match the issuer's approved charges to our purchases; unknown charges freeze their card."
+      capability: twin-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/api/reconcile"}
+      auth: {secret: {{T}}_watcher_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {}, additionalProperties: false}
+    - name: ledger
+      kind: http
+      description: "Purchases, authorizations (last 4 only) and flags."
+      capability: twin-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/api/ledger"}
+      auth: {secret: {{T}}_watcher_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {since_days: {type: integer}}, additionalProperties: false}
+    - name: flag
+      kind: http
+      description: "Put something in front of the person in the digest."
+      capability: twin-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/api/flag"}
+      auth: {secret: {{T}}_watcher_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {kind: {type: string}, ref: {type: string}, note: {type: string}}, required: [kind], additionalProperties: false}
+    - name: freeze
+      kind: http
+      description: "Freeze one card (its id) or everything (target all). Only the person can undo it."
+      capability: twin-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/api/freeze"}
+      auth: {secret: {{T}}_watcher_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {target: {type: string}, reason: {type: string}}, required: [target], additionalProperties: false}
+    - name: digest
+      kind: http
+      description: "The person's daily summary."
+      capability: twin-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/api/digest"}
+      auth: {secret: {{T}}_watcher_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {}, additionalProperties: false}
+  triggers:
+    - kind: schedule
+      cron: "{{CRON}}"
+      input: "Reconcile and check today's charges."
+  loop: {max_iterations: 16, max_tool_calls_per_turn: 1, timeout_ms: 900000, max_run_tokens: 120000, max_tokens: 1000, sampling: {temperature: 0}}

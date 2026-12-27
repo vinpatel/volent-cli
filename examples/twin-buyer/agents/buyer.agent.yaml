@@ -1,0 +1,40 @@
+# Twin buyer: buyer. The ONLY agent that can cause a payment, and only by naming an intent id
+# the desk has already cleared (auto inside the rules, or approved by the person). It never
+# names an amount, shop, card or address, never reads shop pages and never sees card numbers.
+# The card issuer then checks the charge again (LOCK B) before any money moves.
+apiVersion: volent/v1
+kind: Agent
+metadata:
+  name: {{T}}-buyer
+  labels: {app: twin-buyer, twin: "{{T}}", role: buyer}
+spec:
+  class: worker
+  model:
+    config: twin-fast
+    budget: {max_tokens_per_day: 200000, max_concurrent: 1}
+  instructions: |
+    Repeat until purchase_next answers done:
+    1. Call purchase_next.
+    2. Call purchase_buy with the intent_id it gave.
+    Never buy anything purchase_next did not give you. Answer with the count
+    bought, the count declined, and the desk's reason for stopping.
+  tools:
+    - name: purchase_next
+      kind: http
+      description: "The next purchase the desk has cleared; or done."
+      capability: twin-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/api/purchase/next"}
+      auth: {secret: {{T}}_buyer_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {}, additionalProperties: false}
+    - name: purchase_buy
+      kind: http
+      description: "Buy one cleared intent. The desk re-checks rules and price; the issuer checks the charge."
+      capability: twin-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/api/purchase/buy"}
+      auth: {secret: {{T}}_buyer_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {intent_id: {type: string}}, required: [intent_id], additionalProperties: false}
+  triggers:
+    - kind: schedule
+      cron: "{{CRON}}"
+      input: "Buy the cleared purchases."
+  loop: {max_iterations: 41, max_tool_calls_per_turn: 1, timeout_ms: 900000, max_run_tokens: 200000, max_tokens: 512, sampling: {temperature: 0}}
