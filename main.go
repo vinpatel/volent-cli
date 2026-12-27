@@ -59,7 +59,7 @@ const localUsageText = `Legacy: run the volary on this computer (needs QEMU; no 
   "volent local <command>" works too, e.g. volent local up.
 `
 
-var version = "0.2.0"
+var version = "0.2.1"
 
 func main() {
 	args := os.Args[1:]
