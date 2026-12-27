@@ -5,7 +5,7 @@
  "digest_to": "DIGEST ADDRESS NOT SET",
  "digest_from": "VOLENT fleets <fleets@outreach.volent.dev>",
  "resend_base": "https://api.resend.com",
- "prospect_scanner": {"_comment": "aeorank-cli from npm, pinned (npm install --prefix /opt/aeorank-cli aeorank-cli@0.1.1). Runs only through desk/aeorank_gate.mjs. Missing: every prospect scan is recorded as failed, so drafts carry no score.", "node": "node", "cli": "/opt/aeorank-cli/node_modules/aeorank-cli/dist/index.js"},
+ "prospect_scanner": {"_comment": "aeorank-cli 0.1.2 or newer (0.1.1 has aeorank #33: Sitemap Presence always 0, so the desk refuses it). Until 0.1.2 is on npm, point cli at a local build of aeorank main (pnpm --filter aeorank-cli build; packages/cli/dist/index.js). Runs only through desk/aeorank_gate.mjs. Missing or too old: every prospect scan is recorded as failed, so drafts carry no score.", "node": "node", "cli": "/opt/aeorank-cli/node_modules/aeorank-cli/dist/index.js"},
  "proof": {"start": "2026-12-27", "end": "2027-01-03", "goal": "real revenue for Optoutly and AEOrank, every function run by agents on VOLENT, every send approved by Vin"},
  "count_test_mode": false,
  "banned_phrases": ["better than", "fully autonomous", "autonomous company", "best in the world", "e2b", "vercel", "daytona", "modal labs", "nullbox", "agentpaas", "gotohuman", "humanlayer", "megaport", "latitude.sh"],

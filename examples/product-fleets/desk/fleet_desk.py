@@ -63,6 +63,7 @@ import csv
 import hashlib
 import hmac
 import html
+import http.client
 import io
 import ipaddress
 import json
@@ -100,6 +101,21 @@ SCORE_CLAIM = re.compile(r"(?<![\w.])(\d+)\s*(?:/\s*100\b|out of 100\b|points?\b
 # Talk about the prospect's own score, with or without a number (an estimate in words is still an estimate).
 SCORE_TALK = re.compile(r"\b(?:your|its|their|site'?s|website'?s)\s+(?:aeorank\s+|aeo\s+)?(?:score|grade|rating)\b|\bscored\b", re.I)
 SCAN_BODY_CAP = 2_000_000
+# aeorank-cli before 0.1.2 always scores Sitemap Presence 0 (aeorank bug #33), so its results are not
+# quoted at all: a draft could otherwise tell a prospect a check fails when it does not.
+SCAN_MIN_CLI = "0.1.2"
+KNOWN_BUG = "cli_version_has_known_scoring_bug"
+
+
+def version_tuple(v):
+    """'0.1.2' -> (0, 1, 2, 1); a pre-release ('0.1.2-rc.1') sorts below its release; junk -> None."""
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?", (v or "").strip())
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if m.group(4) else 1) if m else None
+
+
+def cli_too_old(version, minimum=SCAN_MIN_CLI):
+    have, need = version_tuple(version), version_tuple(minimum)
+    return have is None or need is None or have < need
 SCAN_MAX_REDIRECTS = 5
 FIELDS = ["id", "name", "website", "contact_email", "contact_url", "source_url", "segment", "country",
           "status", "first_sent_at", "followup_sent_at", "replied_at", "meeting_asked", "suppressed_at",
@@ -1108,19 +1124,46 @@ class Desk:
                 return local + url[len(pre):]
         return None
 
-    def public_host(self, host):
+    def resolve(self, host):
+        """Every address the host resolves to (tests replace this to play a resolver that changes its answer)."""
+        return [i[4][0] for i in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)]
+
+    def resolve_public(self, host):
+        """Resolve once and validate: the address to connect to, or None. All answers must be public, and
+        the caller connects to exactly the address returned here (no second lookup to rebind)."""
         try:
             ipaddress.ip_address(host.strip("[]"))
-            return False                                                # an IP literal is not a prospect's site
+            return None                                                 # an IP literal is not a prospect's site
         except ValueError:
             pass
         try:
-            infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
-        except OSError:
-            return False
-        return bool(infos) and all(ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
+            addrs = [ipaddress.ip_address(a.split("%")[0]) for a in self.resolve(host)]
+        except (OSError, ValueError):
+            return None
+        if not addrs or not all(a.is_global for a in addrs):
+            return None
+        return str(addrs[0])
+
+    def public_host(self, host):
+        return self.resolve_public(host) is not None
 
     def scan_url_problem(self, url, hosts):
+        return self._scan_check(url, hosts)[0]
+
+    def _scan_check(self, url, hosts):
+        """(problem, ip): ip is the validated address the fetch must connect to (None in test rewrites)."""
+        why = self._scan_static(url, hosts)
+        if why:
+            return why, None
+        if self._rewrite(url) is not None:
+            return None, None
+        host = urllib.parse.urlsplit(url).hostname.lower().rstrip(".")
+        ip = self.resolve_public(host)
+        if ip is None:
+            return "host %s does not resolve to public addresses only" % host, None
+        return None, ip
+
+    def _scan_static(self, url, hosts):
         try:
             u = urllib.parse.urlsplit(url)
             port = u.port
@@ -1135,8 +1178,6 @@ class Desk:
             return "port %s is not allowed" % port
         if host not in hosts:
             return "host %s is not the prospect's own site" % host
-        if self._rewrite(url) is None and not self.public_host(host):
-            return "host %s does not resolve to public addresses only" % host
         return None
 
     def scan_target(self, p):
@@ -1153,15 +1194,19 @@ class Desk:
             raise ValueError("the website's host is not written on the prospect's source page")
         return "https://%s/" % host, {host, twin}
 
-    def _scan_get(self, url, ua):
-        target = self._rewrite(url) or url
+    def _scan_get(self, url, ua, ip=None):
+        ua = re.sub(r"[^\x20-\x7e]", "", ua)[:120] or "volent-fleet-desk/1 (aeorank scan)"
+        if ip is not None:
+            return self._pinned_get(url, ua, ip)
+        target = self._rewrite(url)                                     # test only: a local fixture site
+        if target is None:
+            raise ValueError("no validated address to connect to")
 
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, *a, **k):
                 return None                                             # the gate follows redirects itself
 
-        req = urllib.request.Request(target, method="GET", headers={
-            "User-Agent": re.sub(r"[^\x20-\x7e]", "", ua)[:120] or "volent-fleet-desk/1 (aeorank scan)", "Accept": "*/*"})
+        req = urllib.request.Request(target, method="GET", headers={"User-Agent": ua, "Accept": "*/*"})
         try:
             r = urllib.request.build_opener(NoRedirect).open(req, timeout=30)
         except urllib.error.HTTPError as e:
@@ -1170,6 +1215,37 @@ class Desk:
             body = r.read(SCAN_BODY_CAP)
             return r.status if hasattr(r, "status") else r.code, {k.lower(): v for k, v in r.headers.items()}, body
 
+    @staticmethod
+    def tls_context():
+        return ssl.create_default_context()                             # verifies the certificate for the host name
+
+    def _pinned_get(self, url, ua, ip):
+        """GET over TLS to exactly `ip`, with the URL's host as SNI, certificate name and Host header."""
+        u = urllib.parse.urlsplit(url)
+        host = u.hostname.lower().rstrip(".")
+        ctx = self.tls_context()
+
+        class Pinned(http.client.HTTPSConnection):
+            def connect(self):
+                raw = socket.create_connection((ip, 443), self.timeout)
+                try:
+                    self.sock = ctx.wrap_socket(raw, server_hostname=host)
+                except Exception:
+                    raw.close()
+                    raise
+
+        conn = Pinned(host, 443, timeout=30)
+        try:
+            conn.request("GET", (u.path or "/") + ("?" + u.query if u.query else ""),
+                         headers={"User-Agent": ua, "Accept": "*/*"})
+            r = conn.getresponse()
+            body = r.read(SCAN_BODY_CAP)
+            return r.status, {k.lower(): v for k, v in r.getheaders()}, body
+        except http.client.HTTPException as e:
+            raise OSError("bad HTTP response: %s" % e)
+        finally:
+            conn.close()
+
     def scan_gate_fetch(self, req, hosts, budget, log):
         url, ua = str(req.get("url", "")), str(req.get("user_agent", ""))
         asked = url
@@ -1177,7 +1253,7 @@ class Desk:
             log.append(("refused", req.get("method"), url, "only GET is allowed"))
             return {"error": "refused by the desk: only GET is allowed"}
         for _ in range(SCAN_MAX_REDIRECTS + 1):
-            why = self.scan_url_problem(url, hosts)
+            why, ip = self._scan_check(url, hosts)
             if why:
                 log.append(("refused", "GET", url, why))
                 return {"error": "refused by the desk: " + why}
@@ -1187,7 +1263,7 @@ class Desk:
                     log.append(("refused", "GET", url, "request budget used up"))
                     return {"error": "refused by the desk: request budget used up"}
             try:
-                status, headers, body = self._scan_get(url, ua)
+                status, headers, body = self._scan_get(url, ua, ip)
             except (urllib.error.URLError, OSError, ValueError) as e:
                 log.append(("failed", "GET", url, str(e)[:120]))
                 return {"error": str(e)[:200]}
@@ -1247,6 +1323,11 @@ class Desk:
 
         if not cli or not os.path.isfile(cli) or not node or not version:
             return failed("aeorank-cli is not installed on the desk host (prospect_scanner in desk.json)")
+        minimum = conf.get("min_cli_version", SCAN_MIN_CLI)
+        if version_tuple(minimum) is None or version_tuple(minimum) < version_tuple(SCAN_MIN_CLI):
+            minimum = SCAN_MIN_CLI                                      # a config may raise the floor, never lower it
+        if cli_too_old(version, minimum):
+            return failed(KNOWN_BUG, detail="aeorank-cli %s is older than %s (Sitemap Presence always 0, aeorank #33); nothing from it is quoted" % (version, minimum))
         try:
             url, hosts = self.scan_target(p)
         except ValueError as e:
@@ -1299,6 +1380,10 @@ class Desk:
         def failed(why):
             return dict(status="failed", tool="aeorank-cli", tool_version=version, error=why, url=url, scanned_at=iso(self.clock.now()))
 
+        if cli_too_old(version):
+            return dict(failed(KNOWN_BUG), detail="aeorank-cli %s is older than %s (aeorank #33)" % (version, SCAN_MIN_CLI))
+        if doc.get("version") and doc["version"] != version:
+            return failed("the CLI reports version %s but its package says %s" % (doc["version"], version))
         refused = [x for x in log if x[0] == "refused"]
         score, dims, pages = doc.get("score"), doc.get("dimensions"), doc.get("pagesScanned", 0)
         home_ok = any(x[0] == "served" and x[2] in (url, url.rstrip("/")) and x[3] == 200 for x in log)

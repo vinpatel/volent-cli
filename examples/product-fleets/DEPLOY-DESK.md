@@ -22,16 +22,22 @@ Control's existing HTTPS service.
    COPY fleet-desk/products/ /app/desk/products/
    ```
 
-   For the AEOrank prospect scan, also install Node and the pinned CLI, and copy the gate preload:
+   For the AEOrank prospect scan, also install Node and aeorank-cli **0.1.2 or newer**, and copy
+   the gate preload. 0.1.1 (the current npm release) always scores Sitemap Presence 0 (aeorank
+   #33), so the desk refuses it and records every scan as failed with
+   `cli_version_has_known_scoring_bug`. Until 0.1.2 is published, build it from aeorank `main`
+   (`pnpm --filter aeorank-cli build`) and copy `packages/cli/` (its `package.json` and `dist/`):
 
    ```dockerfile
-   RUN apt-get update -y && apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/* \
-       && npm install --prefix /opt/aeorank-cli --omit=dev --no-audit --no-fund aeorank-cli@0.1.1
+   RUN apt-get update -y && apt-get install -y --no-install-recommends nodejs && rm -rf /var/lib/apt/lists/*
+   COPY fleet-desk/aeorank-cli/ /opt/aeorank-cli/          # packages/cli from aeorank main: package.json + dist/
    COPY fleet-desk/aeorank_gate.mjs /app/desk/
    ```
 
-   `desk.json` then sets `"prospect_scanner": {"node": "node", "cli": "/opt/aeorank-cli/node_modules/aeorank-cli/dist/index.js"}`.
-   Without it every scan is recorded as failed and drafts carry no score line.
+   `desk.json` then sets `"prospect_scanner": {"node": "node", "cli": "/opt/aeorank-cli/dist/index.js"}`
+   (once 0.1.2 is on npm: `npm install --prefix /opt/aeorank-cli aeorank-cli@0.1.2` and
+   `.../node_modules/aeorank-cli/dist/index.js`). Missing or too old: every scan is recorded as
+   failed and drafts carry no score line.
 
    `fleet-desk/` is filled by the release script from `examples/product-fleets/` at a pinned
    commit (`desk/fleet_desk.py`, `desk/aeorank_gate.mjs`, `products/*.json`) plus the `desk.json` that

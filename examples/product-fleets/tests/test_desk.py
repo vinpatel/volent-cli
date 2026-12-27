@@ -74,14 +74,14 @@ SOURCE_PAGE = "<p>Website: <a href='https://ledgerly.example/'>ledgerly.example<
 SITE = os.path.join(HERE, "prospect-site")
 
 
-def scan_desk(doc=None, home_status=200):
+def scan_desk(doc=None, home_status=200, version="0.1.2"):
     """An AEOrank desk whose scanner returns `doc` (None: the scanner is not installed, the real failure path)."""
     desk = make_desk()
     desk.fetch_source = lambda url: SOURCE_PAGE
     if doc is not None:
         def run(prod, p):
             url, hosts = desk.scan_target(p)
-            return desk.scan_result(doc, [("served", "GET", url.rstrip("/"), home_status)], url, "0.1.1", desk.clock.now())
+            return desk.scan_result(doc, [("served", "GET", url.rstrip("/"), home_status)], url, version, desk.clock.now())
         desk.run_prospect_scan = run
     p = desk.products["aeorank"]
     code, out = p.add_prospect({"name": "Ledgerly", "website": "https://ledgerly.example/", "contact_email": "team@ledgerly.example",
@@ -406,11 +406,11 @@ class DeskTests(unittest.TestCase):
     def test_scan_score_quoted_exactly(self):
         desk, p, pid = scan_desk(CLI_DOC)
         sc = p.s["prospects"][pid]["scan"]
-        self.assertEqual((sc["status"], sc["score"], sc["tool"], sc["tool_version"]), ("ok", 41, "aeorank-cli", "0.1.1"))
+        self.assertEqual((sc["status"], sc["score"], sc["tool"], sc["tool_version"]), ("ok", 41, "aeorank-cli", "0.1.2"))
         self.assertTrue(sc["scanned_at"].endswith("Z"))
         self.assertEqual([c["name"] for c in sc["failing_checks"]], ["llms.txt Presence", "FAQ & Speakable", "Schema.org Markup"])
         for f in sc["facts"]:
-            self.assertIn("aeorank-cli 0.1.1", f["measured"])
+            self.assertIn("aeorank-cli 0.1.2", f["measured"])
             self.assertIn(sc["scanned_at"], f["measured"])
         w = p.next_write()[1]
         self.assertEqual(w["prospect_id"], pid)
@@ -575,12 +575,122 @@ console.log(JSON.stringify(out));
             self.assertEqual(code, 201)
             p.prepare_write(threading.Lock())
         sc = p.s["prospects"][out["prospect_id"]]["scan"]
+        if fd.cli_too_old(fd.Desk.cli_version(os.environ["AEORANK_CLI"])):   # e.g. npm's 0.1.1 (aeorank #33)
+            self.assertEqual((sc["status"], sc["error"]), ("failed", fd.KNOWN_BUG), sc)
+            self.assertNotIn("facts", sc)
+            return
         self.assertEqual(sc["status"], "ok", sc)
         self.assertEqual(sc["tool_version"], fd.Desk.cli_version(os.environ["AEORANK_CLI"]))
         self.assertGreaterEqual(sc["pages"], 1)
         self.assertEqual(sc["facts"][0]["value"], "%d/100" % sc["score"])
         code, d = first(p, out["prospect_id"], "Hi team, %s. Would a short call be useful?" % sc["facts"][0]["text"])
         self.assertEqual(code, 201, d)
+
+    # --- aeorank-cli 0.1.1 always scores Sitemap Presence 0 (aeorank #33): nothing from it is quoted
+    def test_cli_with_known_scoring_bug_is_never_quoted(self):
+        doc = dict(CLI_DOC, dimensions=CLI_DOC["dimensions"] + [
+            {"id": "sitemap", "name": "Sitemap Presence", "score": 0, "maxScore": 10, "weight": "high", "status": "fail"}])
+        for old in ("0.1.1", "0.1.0", "0.1.2-rc.1", "", "garbage"):
+            desk, p, pid = scan_desk(doc, version=old)
+            sc = p.s["prospects"][pid]["scan"]
+            self.assertEqual((sc["status"], sc["error"]), ("failed", fd.KNOWN_BUG), old)
+            self.assertNotIn("facts", sc)
+            self.assertNotIn("score", sc)
+            w = p.next_write()[1]
+            self.assertEqual(w["prospect_facts"], [])
+            self.assertTrue(w["score_line"].startswith("none"))
+            for quote in ("Your site scored 41/100 in an AEOrank scan.", "Failing AEOrank check on your site: Sitemap Presence. Your score is low."):
+                self.assertEqual(first(p, pid, "Hi team, " + quote + " Would a short call be useful?")[0], 422, (old, quote))
+        desk, p, pid = scan_desk(doc, version="0.1.2")
+        sc = p.s["prospects"][pid]["scan"]
+        self.assertEqual((sc["status"], sc["tool_version"]), ("ok", "0.1.2"))
+        for good in ("0.1.2", "0.1.10", "0.2.0", "1.0.0", "v0.1.3"):
+            self.assertFalse(fd.cli_too_old(good), good)
+        for bad in ("0.1.1", "0.0.9", "0.1.2-beta", "", None, "0.1"):
+            self.assertTrue(fd.cli_too_old(bad), bad)
+        # the CLI's own report must agree with its package
+        desk, p, pid = scan_desk(dict(doc, version="0.1.1"), version="0.1.2")
+        self.assertEqual(p.s["prospects"][pid]["scan"]["status"], "failed")
+
+    def test_old_cli_is_refused_before_it_runs(self):
+        # an installed 0.1.1 is refused up front: no scan, no request to the prospect's site,
+        # and a product config cannot lower the floor
+        root = tempfile.mkdtemp(prefix="old-cli-")
+        os.makedirs(os.path.join(root, "dist"))
+        open(os.path.join(root, "dist", "index.js"), "w").write("throw new Error('must not run')\n")
+        desk = make_desk()
+        desk.fetch_source = lambda url: SOURCE_PAGE
+        desk.c["prospect_scanner"] = {"node": sys.executable, "cli": os.path.join(root, "dist", "index.js")}
+        desk.scan_gate_fetch = lambda *a: self.fail("an old CLI must not fetch anything")
+        p = desk.products["aeorank"]
+        p.c["prospect_scan"] = dict(p.c["prospect_scan"], min_cli_version="0.1.0")
+        for v in ("0.1.1", "0.1.2"):
+            json.dump({"name": "aeorank-cli", "version": v}, open(os.path.join(root, "package.json"), "w"))
+            rec = desk.run_prospect_scan(p, {"website": "https://ledgerly.example/", "source_url": "https://directory.test/partner/ledgerly/"})
+            if v == "0.1.1":
+                self.assertEqual((rec["status"], rec["error"], rec["tool_version"]), ("failed", fd.KNOWN_BUG, "0.1.1"))
+                self.assertIn("#33", rec["detail"])
+            else:                                               # passes the version rule; stops at DNS (ledgerly.example does not resolve)
+                self.assertNotEqual(rec.get("error"), fd.KNOWN_BUG)
+        self.assertEqual(p.c["prospect_scan"]["min_cli_version"], "0.1.0")
+
+    # --- DNS rebinding: resolve once, validate, connect to exactly that address
+    def test_gate_connects_to_the_validated_address_only(self):
+        desk = make_desk()
+        hosts = {"ledgerly.example", "www.ledgerly.example"}
+        answers = [["93.184.216.34"], ["127.0.0.1"]]            # the resolver changes its answer after the check
+        calls, connects, seen = [], [], {}
+
+        def resolver(host):
+            calls.append(host)
+            return answers[min(len(calls), len(answers)) - 1]
+        desk.resolve = resolver
+
+        class FakeTLS:                                           # records SNI; the test peer speaks plain HTTP
+            def wrap_socket(self, sock, server_hostname=None):
+                seen["sni"] = server_hostname
+                return sock
+        desk.tls_context = lambda: FakeTLS()
+
+        def peer(sock):
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            seen["request"] = data.decode()
+            sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nLedgerly")
+            sock.close()
+
+        real = fd.socket.create_connection
+
+        def fake_connect(addr, timeout=None, *a, **k):
+            connects.append(addr)
+            mine, theirs = socket.socketpair()
+            threading.Thread(target=peer, args=(theirs,), daemon=True).start()
+            return mine
+        fd.socket.create_connection = fake_connect
+        try:
+            budget = {"left": 10, "lock": threading.Lock()}
+            ok = desk.scan_gate_fetch({"url": "https://ledgerly.example/about?x=1", "method": "GET", "user_agent": "AEOrank/1.0"}, hosts, budget, [])
+            self.assertEqual(ok["status"], 200, ok)
+            self.assertEqual(fd.base64.b64decode(ok["body_b64"]), b"Ledgerly")
+            self.assertEqual(connects, [("93.184.216.34", 443)])   # the checked address, not a second lookup
+            self.assertEqual(len(calls), 1)                        # one resolution per request
+            self.assertEqual(seen["sni"], "ledgerly.example")
+            self.assertTrue(seen["request"].startswith("GET /about?x=1 HTTP/1.1\r\n"), seen["request"])
+            self.assertIn("\r\nHost: ledgerly.example\r\n", seen["request"])
+            # the next request resolves again, gets the private answer, and is refused without connecting
+            bad = desk.scan_gate_fetch({"url": "https://ledgerly.example/", "method": "GET"}, hosts, budget, [])
+            self.assertIn("public addresses only", bad["error"])
+            self.assertEqual(connects, [("93.184.216.34", 443)])
+            # a mixed answer (one public, one private) is refused too
+            desk.resolve = lambda host: ["93.184.216.34", "10.0.0.5"]
+            self.assertIn("public addresses only", desk.scan_gate_fetch({"url": "https://ledgerly.example/", "method": "GET"}, hosts, budget, [])["error"])
+            self.assertEqual(len(connects), 1)
+        finally:
+            fd.socket.create_connection = real
 
 
 if __name__ == "__main__":
