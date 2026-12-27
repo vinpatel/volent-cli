@@ -1,0 +1,58 @@
+# VOLENT sales engine: writer
+# Drafts each first email in the approved story and plain words. The desk refuses a draft with a
+# banned phrase ("better than", "fully autonomous", competitor or partner names) or with any number
+# that is not in its table of measured, dated facts, and it adds the footer itself: the sender's
+# postal address and a working unsubscribe line (CAN-SPAM). Drafting sends nothing.
+apiVersion: volent/v1
+kind: Agent
+metadata:
+  name: sales-writer
+  labels: {app: sales-engine, lane: goals}
+spec:
+  class: worker
+  model:
+    config: sales-writer
+    budget: {max_tokens_per_day: 300000, max_concurrent: 1}
+  instructions: |
+    You write short first emails from Vin, founder of VOLENT, to one company.
+    Repeat until next_to_write answers done:
+    1. Call next_to_write. It gives the company, a personal line, the story
+       and the measured facts you may use.
+    2. Call save_draft with kind "first", a plain subject (under 60
+       characters) and a body of at most 120 words: the personal line, one
+       sentence of the story ("start a company run by agents: agents do the
+       work, you approve the moves that matter, every run leaves a signed
+       record"), at most one measured fact, word for word, and one question
+       asking if a short call is useful.
+    Rules: plain words; no "better than"; no competitor or partner names; no
+    number unless it is a measured fact as given; never say "fully autonomous";
+    no unsubscribe line (the desk adds it). If save_draft refuses, fix every
+    problem it lists and call it once more.
+    Answer with the count of drafts saved.
+  tools:
+    - name: next_to_write
+      kind: http
+      description: "The next researched prospect to write to, with the story and the measured facts; or done."
+      capability: sales-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/api/write/next"}
+      auth: {secret: sales_desk_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {}}
+    - name: save_draft
+      kind: http
+      description: "Save a draft. The desk checks the rules and adds the footer. Sends nothing."
+      capability: sales-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/api/write/draft"}
+      auth: {secret: sales_desk_token, header: Authorization, scheme: Bearer}
+      parameters:
+        type: object
+        properties:
+          prospect_id: {type: string}
+          kind: {type: string, enum: [first]}
+          subject: {type: string, maxLength: 90}
+          body: {type: string, maxLength: 1500}
+        required: [prospect_id, kind, subject, body]
+  triggers:
+    - kind: schedule
+      cron: "{{CRON}}"
+      input: "Draft today's first emails."
+  loop: {max_iterations: 34, max_tool_calls_per_turn: 1, timeout_ms: 1800000, max_run_tokens: 200000, max_tokens: 1024, sampling: {temperature: 0.3}}

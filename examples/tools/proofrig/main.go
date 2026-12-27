@@ -66,6 +66,10 @@ type step struct {
 	// When: run this step only if tool result number Result (0-based, among
 	// the results of steps that ran) contains Contains. Skipped steps take no
 	// result. Args string values may use {{rN.field}} like Final.
+	// A negative N counts back from the latest result (-1 = the latest), in
+	// When.Result and in templates, so a script can loop over a work queue
+	// whose length it does not know. Args may also use {{x.name}} (Extract),
+	// which in args searches the newest result first.
 	When *struct {
 		Result   int    `json:"result"`
 		Contains string `json:"contains"`
@@ -226,7 +230,15 @@ func (r *rig) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 
 // --- the scripted model -------------------------------------------------------
 
-var tmpl = regexp.MustCompile(`\{\{r(\d+)((?:\.[A-Za-z0-9_]+)*)\}\}`)
+var tmpl = regexp.MustCompile(`\{\{r(-?\d+)((?:\.[A-Za-z0-9_]+)*)\}\}`)
+
+// rel turns a negative template index into an absolute one.
+func rel(i, n int) int {
+	if i < 0 {
+		return n + i
+	}
+	return i
+}
 
 func (r *rig) model(w http.ResponseWriter, body []byte, entry map[string]any) {
 	var req struct {
@@ -279,7 +291,7 @@ func (r *rig) model(w http.ResponseWriter, body []byte, entry map[string]any) {
 		msg["content"] = out
 	case nextStep(sc, results) >= 0:
 		s := sc.Steps[nextStep(sc, results)]
-		args, _ := json.Marshal(renderArgs(s.Args, results))
+		args, _ := json.Marshal(extractArgs(renderArgs(s.Args, results), sc.Extract, results))
 		if s.Args == nil {
 			args = []byte("{}")
 		}
@@ -325,7 +337,12 @@ func (r *rig) model(w http.ResponseWriter, body []byte, entry map[string]any) {
 func nextStep(sc script, results []string) int {
 	used := 0
 	for i, st := range sc.Steps {
-		if st.When != nil {
+		if st.When != nil && st.When.Result < 0 {
+			idx := used + st.When.Result
+			if idx < 0 || strings.Contains(results[idx], st.When.Contains) == st.When.Not {
+				continue
+			}
+		} else if st.When != nil {
 			if st.When.Result >= used {
 				return i // condition refers to a result not yet available: run when reached
 			}
@@ -349,7 +366,7 @@ func renderArgs(a map[string]any, results []string) map[string]any {
 	return out
 }
 
-var wholeTmpl = regexp.MustCompile(`^\{\{r(\d+)((?:\.[A-Za-z0-9_]+)+)\}\}$`)
+var wholeTmpl = regexp.MustCompile(`^\{\{r(-?\d+)((?:\.[A-Za-z0-9_]+)+)\}\}$`)
 
 // renderValue renders templates in strings, lists and maps. A string that is
 // exactly one {{rN.field}} whose value is a JSON object, list, number or bool
@@ -361,7 +378,8 @@ func renderValue(v any, results []string) any {
 		if m := wholeTmpl.FindStringSubmatch(t); m != nil {
 			var i int
 			fmt.Sscan(m[1], &i)
-			if i < len(results) {
+			i = rel(i, len(results))
+			if i >= 0 && i < len(results) {
 				var doc any
 				if json.Unmarshal([]byte(results[i]), &doc) == nil {
 					if s, ok := doc.(string); ok {
@@ -409,7 +427,8 @@ func render(t string, results []string) string {
 		g := tmpl.FindStringSubmatch(m)
 		var i int
 		fmt.Sscan(g[1], &i)
-		if i >= len(results) {
+		i = rel(i, len(results))
+		if i < 0 || i >= len(results) {
 			return "(no result)"
 		}
 		raw := results[i]
@@ -445,6 +464,42 @@ func render(t string, results []string) string {
 		}
 		b, _ := json.Marshal(v)
 		return string(b)
+	})
+}
+
+// extractArgs fills {{x.name}} in string args, searching the newest tool
+// result first (in a loop, the page just read, not an earlier one).
+func extractArgs(a map[string]any, pats map[string]string, results []string) map[string]any {
+	if len(pats) == 0 {
+		return a
+	}
+	rev := make([]string, 0, len(results))
+	for i := len(results) - 1; i >= 0; i-- {
+		rev = append(rev, results[i])
+	}
+	for k, v := range a {
+		if s, ok := v.(string); ok && xtmpl.MatchString(s) {
+			a[k] = extractFirst(s, pats, rev)
+		}
+	}
+	return a
+}
+
+// extractFirst is extract, but takes the first result (in the given order)
+// that matches each pattern.
+func extractFirst(t string, pats map[string]string, results []string) string {
+	return xtmpl.ReplaceAllStringFunc(t, func(m string) string {
+		name := xtmpl.FindStringSubmatch(m)[1]
+		re, err := regexp.Compile(pats[name])
+		if err != nil || pats[name] == "" {
+			return "(no pattern)"
+		}
+		for _, r := range results {
+			if g := re.FindStringSubmatch(strings.ReplaceAll(r, `\"`, `"`)); len(g) > 1 {
+				return g[1]
+			}
+		}
+		return "(not found)"
 	})
 }
 

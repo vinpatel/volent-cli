@@ -1,0 +1,17 @@
+{
+  "_comment": "Rules for the sales desk. Production values; ./e2e.sh writes its own test copy. Every number the writer may use must be in measured_facts with its date and source.",
+  "source_hosts": ["experts.n8n.io"],
+  "daily_new_prospects": 10,
+  "daily_send_cap": 20,
+  "followup_after_days": 4,
+  "banned_phrases": ["better than", "fully autonomous", "autonomous company", "guarantee", "e2b", "vercel", "daytona", "modal labs", "nullbox", "agentpaas", "gotohuman", "humanlayer", "megaport", "latitude.sh"],
+  "measured_facts": [
+    {"text": "A volary boots and reports healthy in about 7 seconds on a Linux PC with KVM", "value": "7 seconds", "measured": "2026-12-21, volent-cli README, Linux x86_64 KVM"}
+  ],
+  "story": "Start a company run by agents: agents do the work, you approve the moves that matter (money, data, email), and every run leaves a signed record anyone can check.",
+  "sender": {"from": "Vin Patel <vin@outreach.volent.dev>", "reply_to": "vin@outreach.volent.dev", "name": "Vin Patel, VOLENT", "postal_address": "POSTAL ADDRESS NOT SET: fill in before go-live"},
+  "public_url": "https://sales-desk.volent.dev",
+  "unsubscribe_mailto": "unsubscribe@outreach.volent.dev",
+  "digest_to": "DIGEST ADDRESS NOT SET",
+  "resend_base": "https://api.resend.com"
+}

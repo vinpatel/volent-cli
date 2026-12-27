@@ -1,0 +1,722 @@
+{
+ "scripts": [
+  {
+   "tools": [
+    "read_directory",
+    "read_profile",
+    "save_prospect"
+   ],
+   "steps": [
+    {
+     "tool": "read_directory",
+     "args": {
+      "page": 1
+     }
+    },
+    {
+     "tool": "read_profile",
+     "args": {
+      "slug": "{{x.s1}}"
+     }
+    },
+    {
+     "tool": "save_prospect",
+     "args": {
+      "name": "{{x.name}}",
+      "website": "{{x.site}}",
+      "contact_email": "{{x.mail}}",
+      "source_url": "{{x.canon}}",
+      "segment": "{{x.seg}}"
+     }
+    },
+    {
+     "tool": "read_profile",
+     "args": {
+      "slug": "{{x.s2}}"
+     }
+    },
+    {
+     "tool": "save_prospect",
+     "args": {
+      "name": "{{x.name}}",
+      "website": "{{x.site}}",
+      "contact_email": "{{x.mail}}",
+      "source_url": "{{x.canon}}",
+      "segment": "{{x.seg}}"
+     }
+    },
+    {
+     "tool": "read_profile",
+     "args": {
+      "slug": "{{x.s3}}"
+     }
+    },
+    {
+     "tool": "save_prospect",
+     "args": {
+      "name": "{{x.name}}",
+      "website": "{{x.site}}",
+      "contact_email": "{{x.mail}}",
+      "source_url": "{{x.canon}}",
+      "segment": "{{x.seg}}"
+     }
+    }
+   ],
+   "extract": {
+    "s1": "href=\"/partner/([a-z0-9-]+)/\" data-rank=\"1\"",
+    "s2": "href=\"/partner/([a-z0-9-]+)/\" data-rank=\"2\"",
+    "s3": "href=\"/partner/([a-z0-9-]+)/\" data-rank=\"3\"",
+    "name": "<h1>([^<]+)</h1>",
+    "site": "rel=\"website\" href=\"([^\"]+)\"",
+    "mail": "href=\"mailto:([^\"]+)\"",
+    "canon": "rel=\"canonical\" href=\"([^\"]+)\"",
+    "seg": "<p class=\"segment\">([a-z_]+)</p>"
+   },
+   "final": "Saved: {{r2.prospect_id}} {{r4.prospect_id}} {{r6.prospect_id}}"
+  },
+  {
+   "tools": [
+    "next_prospect",
+    "read_page",
+    "save_line"
+   ],
+   "steps": [
+    {
+     "tool": "next_prospect",
+     "args": {}
+    },
+    {
+     "tool": "read_page",
+     "args": {
+      "slug": "{{r-1.slug}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "slug"
+     }
+    },
+    {
+     "tool": "save_line",
+     "args": {
+      "prospect_id": "{{r-2.prospect_id}}",
+      "line": "I read that you {{x.about}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "about"
+     }
+    },
+    {
+     "tool": "next_prospect",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "noted"
+     }
+    },
+    {
+     "tool": "read_page",
+     "args": {
+      "slug": "{{r-1.slug}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "slug"
+     }
+    },
+    {
+     "tool": "save_line",
+     "args": {
+      "prospect_id": "{{r-2.prospect_id}}",
+      "line": "I read that you {{x.about}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "about"
+     }
+    },
+    {
+     "tool": "next_prospect",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "noted"
+     }
+    },
+    {
+     "tool": "read_page",
+     "args": {
+      "slug": "{{r-1.slug}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "slug"
+     }
+    },
+    {
+     "tool": "save_line",
+     "args": {
+      "prospect_id": "{{r-2.prospect_id}}",
+      "line": "I read that you {{x.about}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "about"
+     }
+    },
+    {
+     "tool": "next_prospect",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "noted"
+     }
+    },
+    {
+     "tool": "read_page",
+     "args": {
+      "slug": "{{r-1.slug}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "slug"
+     }
+    },
+    {
+     "tool": "save_line",
+     "args": {
+      "prospect_id": "{{r-2.prospect_id}}",
+      "line": "I read that you {{x.about}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "about"
+     }
+    },
+    {
+     "tool": "next_prospect",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "noted"
+     }
+    },
+    {
+     "tool": "read_page",
+     "args": {
+      "slug": "{{r-1.slug}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "slug"
+     }
+    },
+    {
+     "tool": "save_line",
+     "args": {
+      "prospect_id": "{{r-2.prospect_id}}",
+      "line": "I read that you {{x.about}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "about"
+     }
+    }
+   ],
+   "extract": {
+    "about": "<p class=\"about\">We ([^<]+)</p>"
+   },
+   "final": "Personal lines written. Last answer: {{r-1}}"
+  },
+  {
+   "tools": [
+    "next_to_write",
+    "save_draft"
+   ],
+   "steps": [
+    {
+     "tool": "next_to_write",
+     "args": {}
+    },
+    {
+     "tool": "save_draft",
+     "when": {
+      "result": -1,
+      "contains": "prospect_id"
+     },
+     "args": {
+      "prospect_id": "{{r-1.prospect_id}}",
+      "kind": "first",
+      "subject": "A question for {{r-1.company}}",
+      "body": "Hi {{r-1.company}} team,\n\n{{r-1.personal_line}}\n\nI am building VOLENT, so you can start a company run by agents: agents do the work, you approve the moves that matter, and every run leaves a signed record your clients can check. A volary boots and reports healthy in about 7 seconds on a Linux PC with KVM.\n\nWould a short call be useful?\n\nVin"
+     }
+    },
+    {
+     "tool": "next_to_write",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "saved"
+     }
+    },
+    {
+     "tool": "save_draft",
+     "when": {
+      "result": -1,
+      "contains": "prospect_id"
+     },
+     "args": {
+      "prospect_id": "{{r-1.prospect_id}}",
+      "kind": "first",
+      "subject": "A question for {{r-1.company}}",
+      "body": "Hi {{r-1.company}} team,\n\n{{r-1.personal_line}}\n\nI am building VOLENT, so you can start a company run by agents: agents do the work, you approve the moves that matter, and every run leaves a signed record your clients can check. A volary boots and reports healthy in about 7 seconds on a Linux PC with KVM.\n\nWould a short call be useful?\n\nVin"
+     }
+    },
+    {
+     "tool": "next_to_write",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "saved"
+     }
+    },
+    {
+     "tool": "save_draft",
+     "when": {
+      "result": -1,
+      "contains": "prospect_id"
+     },
+     "args": {
+      "prospect_id": "{{r-1.prospect_id}}",
+      "kind": "first",
+      "subject": "A question for {{r-1.company}}",
+      "body": "Hi {{r-1.company}} team,\n\n{{r-1.personal_line}}\n\nI am building VOLENT, so you can start a company run by agents: agents do the work, you approve the moves that matter, and every run leaves a signed record your clients can check. A volary boots and reports healthy in about 7 seconds on a Linux PC with KVM.\n\nWould a short call be useful?\n\nVin"
+     }
+    },
+    {
+     "tool": "next_to_write",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "saved"
+     }
+    },
+    {
+     "tool": "save_draft",
+     "when": {
+      "result": -1,
+      "contains": "prospect_id"
+     },
+     "args": {
+      "prospect_id": "{{r-1.prospect_id}}",
+      "kind": "first",
+      "subject": "A question for {{r-1.company}}",
+      "body": "Hi {{r-1.company}} team,\n\n{{r-1.personal_line}}\n\nI am building VOLENT, so you can start a company run by agents: agents do the work, you approve the moves that matter, and every run leaves a signed record your clients can check. A volary boots and reports healthy in about 7 seconds on a Linux PC with KVM.\n\nWould a short call be useful?\n\nVin"
+     }
+    },
+    {
+     "tool": "next_to_write",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "saved"
+     }
+    },
+    {
+     "tool": "save_draft",
+     "when": {
+      "result": -1,
+      "contains": "prospect_id"
+     },
+     "args": {
+      "prospect_id": "{{r-1.prospect_id}}",
+      "kind": "first",
+      "subject": "A question for {{r-1.company}}",
+      "body": "Hi {{r-1.company}} team,\n\n{{r-1.personal_line}}\n\nI am building VOLENT, so you can start a company run by agents: agents do the work, you approve the moves that matter, and every run leaves a signed record your clients can check. A volary boots and reports healthy in about 7 seconds on a Linux PC with KVM.\n\nWould a short call be useful?\n\nVin"
+     }
+    }
+   ],
+   "final": "Drafts saved. Last answer: {{r-1}}"
+  },
+  {
+   "tools": [
+    "next_send",
+    "resend_send",
+    "record_sent"
+   ],
+   "steps": [
+    {
+     "tool": "next_send",
+     "args": {}
+    },
+    {
+     "tool": "resend_send",
+     "args": {
+      "from": "{{r-1.email.from}}",
+      "to": "{{r-1.email.to}}",
+      "reply_to": "{{r-1.email.reply_to}}",
+      "subject": "{{r-1.email.subject}}",
+      "text": "{{r-1.email.text}}",
+      "headers": "{{r-1.email.headers}}",
+      "tags": "{{r-1.email.tags}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "draft_id"
+     }
+    },
+    {
+     "tool": "record_sent",
+     "args": {
+      "draft_id": "{{r-2.draft_id}}",
+      "resend_id": "{{r-1.id}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "\"id\""
+     }
+    },
+    {
+     "tool": "next_send",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "recorded"
+     }
+    },
+    {
+     "tool": "resend_send",
+     "args": {
+      "from": "{{r-1.email.from}}",
+      "to": "{{r-1.email.to}}",
+      "reply_to": "{{r-1.email.reply_to}}",
+      "subject": "{{r-1.email.subject}}",
+      "text": "{{r-1.email.text}}",
+      "headers": "{{r-1.email.headers}}",
+      "tags": "{{r-1.email.tags}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "draft_id"
+     }
+    },
+    {
+     "tool": "record_sent",
+     "args": {
+      "draft_id": "{{r-2.draft_id}}",
+      "resend_id": "{{r-1.id}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "\"id\""
+     }
+    },
+    {
+     "tool": "next_send",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "recorded"
+     }
+    },
+    {
+     "tool": "resend_send",
+     "args": {
+      "from": "{{r-1.email.from}}",
+      "to": "{{r-1.email.to}}",
+      "reply_to": "{{r-1.email.reply_to}}",
+      "subject": "{{r-1.email.subject}}",
+      "text": "{{r-1.email.text}}",
+      "headers": "{{r-1.email.headers}}",
+      "tags": "{{r-1.email.tags}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "draft_id"
+     }
+    },
+    {
+     "tool": "record_sent",
+     "args": {
+      "draft_id": "{{r-2.draft_id}}",
+      "resend_id": "{{r-1.id}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "\"id\""
+     }
+    },
+    {
+     "tool": "next_send",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "recorded"
+     }
+    },
+    {
+     "tool": "resend_send",
+     "args": {
+      "from": "{{r-1.email.from}}",
+      "to": "{{r-1.email.to}}",
+      "reply_to": "{{r-1.email.reply_to}}",
+      "subject": "{{r-1.email.subject}}",
+      "text": "{{r-1.email.text}}",
+      "headers": "{{r-1.email.headers}}",
+      "tags": "{{r-1.email.tags}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "draft_id"
+     }
+    },
+    {
+     "tool": "record_sent",
+     "args": {
+      "draft_id": "{{r-2.draft_id}}",
+      "resend_id": "{{r-1.id}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "\"id\""
+     }
+    },
+    {
+     "tool": "next_send",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "recorded"
+     }
+    },
+    {
+     "tool": "resend_send",
+     "args": {
+      "from": "{{r-1.email.from}}",
+      "to": "{{r-1.email.to}}",
+      "reply_to": "{{r-1.email.reply_to}}",
+      "subject": "{{r-1.email.subject}}",
+      "text": "{{r-1.email.text}}",
+      "headers": "{{r-1.email.headers}}",
+      "tags": "{{r-1.email.tags}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "draft_id"
+     }
+    },
+    {
+     "tool": "record_sent",
+     "args": {
+      "draft_id": "{{r-2.draft_id}}",
+      "resend_id": "{{r-1.id}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "\"id\""
+     }
+    }
+   ],
+   "final": "Sender finished. Desk's last answer: {{r-1}}"
+  },
+  {
+   "tools": [
+    "next_followup",
+    "save_draft",
+    "resend_send",
+    "record_sent"
+   ],
+   "steps": [
+    {
+     "tool": "next_followup",
+     "args": {}
+    },
+    {
+     "tool": "save_draft",
+     "when": {
+      "result": -1,
+      "contains": "prospect_id"
+     },
+     "args": {
+      "prospect_id": "{{r-1.prospect_id}}",
+      "kind": "followup",
+      "subject": "Following up",
+      "body": "Hi {{r-1.company}} team, checking that my note from earlier this week reached you. Is a short call useful, or should I stop here?\n\nVin"
+     }
+    },
+    {
+     "tool": "resend_send",
+     "args": {
+      "from": "{{r-1.email.from}}",
+      "to": "{{r-1.email.to}}",
+      "reply_to": "{{r-1.email.reply_to}}",
+      "subject": "{{r-1.email.subject}}",
+      "text": "{{r-1.email.text}}",
+      "headers": "{{r-1.email.headers}}",
+      "tags": "{{r-1.email.tags}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "draft_id"
+     }
+    },
+    {
+     "tool": "record_sent",
+     "args": {
+      "draft_id": "{{r-2.draft_id}}",
+      "resend_id": "{{r-1.id}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "\"id\""
+     }
+    },
+    {
+     "tool": "next_followup",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "recorded"
+     }
+    },
+    {
+     "tool": "save_draft",
+     "when": {
+      "result": -1,
+      "contains": "prospect_id"
+     },
+     "args": {
+      "prospect_id": "{{r-1.prospect_id}}",
+      "kind": "followup",
+      "subject": "Following up",
+      "body": "Hi {{r-1.company}} team, checking that my note from earlier this week reached you. Is a short call useful, or should I stop here?\n\nVin"
+     }
+    },
+    {
+     "tool": "resend_send",
+     "args": {
+      "from": "{{r-1.email.from}}",
+      "to": "{{r-1.email.to}}",
+      "reply_to": "{{r-1.email.reply_to}}",
+      "subject": "{{r-1.email.subject}}",
+      "text": "{{r-1.email.text}}",
+      "headers": "{{r-1.email.headers}}",
+      "tags": "{{r-1.email.tags}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "draft_id"
+     }
+    },
+    {
+     "tool": "record_sent",
+     "args": {
+      "draft_id": "{{r-2.draft_id}}",
+      "resend_id": "{{r-1.id}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "\"id\""
+     }
+    },
+    {
+     "tool": "next_followup",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "recorded"
+     }
+    },
+    {
+     "tool": "save_draft",
+     "when": {
+      "result": -1,
+      "contains": "prospect_id"
+     },
+     "args": {
+      "prospect_id": "{{r-1.prospect_id}}",
+      "kind": "followup",
+      "subject": "Following up",
+      "body": "Hi {{r-1.company}} team, checking that my note from earlier this week reached you. Is a short call useful, or should I stop here?\n\nVin"
+     }
+    },
+    {
+     "tool": "resend_send",
+     "args": {
+      "from": "{{r-1.email.from}}",
+      "to": "{{r-1.email.to}}",
+      "reply_to": "{{r-1.email.reply_to}}",
+      "subject": "{{r-1.email.subject}}",
+      "text": "{{r-1.email.text}}",
+      "headers": "{{r-1.email.headers}}",
+      "tags": "{{r-1.email.tags}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "draft_id"
+     }
+    },
+    {
+     "tool": "record_sent",
+     "args": {
+      "draft_id": "{{r-2.draft_id}}",
+      "resend_id": "{{r-1.id}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "\"id\""
+     }
+    },
+    {
+     "tool": "next_followup",
+     "args": {},
+     "when": {
+      "result": -1,
+      "contains": "recorded"
+     }
+    },
+    {
+     "tool": "save_draft",
+     "when": {
+      "result": -1,
+      "contains": "prospect_id"
+     },
+     "args": {
+      "prospect_id": "{{r-1.prospect_id}}",
+      "kind": "followup",
+      "subject": "Following up",
+      "body": "Hi {{r-1.company}} team, checking that my note from earlier this week reached you. Is a short call useful, or should I stop here?\n\nVin"
+     }
+    },
+    {
+     "tool": "resend_send",
+     "args": {
+      "from": "{{r-1.email.from}}",
+      "to": "{{r-1.email.to}}",
+      "reply_to": "{{r-1.email.reply_to}}",
+      "subject": "{{r-1.email.subject}}",
+      "text": "{{r-1.email.text}}",
+      "headers": "{{r-1.email.headers}}",
+      "tags": "{{r-1.email.tags}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "draft_id"
+     }
+    },
+    {
+     "tool": "record_sent",
+     "args": {
+      "draft_id": "{{r-2.draft_id}}",
+      "resend_id": "{{r-1.id}}"
+     },
+     "when": {
+      "result": -1,
+      "contains": "\"id\""
+     }
+    }
+   ],
+   "final": "Follow-ups finished. Desk's last answer: {{r-1}}"
+  }
+ ]
+}
