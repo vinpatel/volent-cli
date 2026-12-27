@@ -1,0 +1,63 @@
+{
+ "_comment": "AEOrank's fleet rules. Product facts and numbers here are the only ones the agents may use.",
+ "name": "AEOrank",
+ "site_url": "https://aeorank.dev",
+ "help_url": "https://aeorank.dev",
+ "story": "AEOrank scores how well AI answer engines can read and cite your site, and drafts the fixes (an llms.txt, crawler rules) as a pull request you approve.",
+ "measured_facts": [
+  {"text": "AEOrank checks 36 signals that answer engines use", "value": "36", "measured": "2026-12-26, aeorank-cli 0.1.2 scan output"},
+  {"text": "The Pro plan is $29 a month", "value": "$29", "measured": "2026-12-27, AEOrank Stripe setup (Pro $29/month)"},
+  {"text": "The Agency plan is $99 a month", "value": "$99", "measured": "2026-12-27, AEOrank Stripe setup (Agency $99/month)"}
+ ],
+ "banned_phrases": ["rank #1", "guaranteed traffic", "guarantee", "semrush", "ahrefs", "profound", "otterly"],
+ "sender": {
+  "outreach_from": "Vin Patel <vin@outreach.volent.dev>",
+  "outreach_reply_to": "vin@outreach.volent.dev",
+  "outreach_name": "Vin Patel, AEOrank",
+  "customer_from": "AEOrank <hello@aeorank.dev>",
+  "customer_reply_to": "hello@aeorank.dev",
+  "unsubscribe_mailto": "unsubscribe@outreach.volent.dev",
+  "postal_address": "POSTAL_ADDRESS_TODO"
+ },
+ "caps": {"outreach_per_day": 5, "customer_per_day": 50},
+ "prospecting": {
+  "_comment": "Marketing and SEO agencies and small SaaS companies that publish a business contact. source_hosts stays empty until Vin checks a directory's terms.",
+  "source_hosts": [],
+  "segments": ["agency", "saas", "founder"],
+  "skip_countries": ["DE", "AT"],
+  "per_day": 10
+ },
+ "outreach": {"followup_after_days": 4},
+ "marketing": {
+  "posts_per_day": 1,
+  "channels": ["x", "linkedin", "blog"],
+  "topics": [
+   "What an llms.txt file is and why answer engines read it",
+   "Crawler rules for AI answer engines, in plain words",
+   "How to see your site the way an answer engine sees it",
+   "One fix that makes a page easier to cite"
+  ]
+ },
+ "onboarding": {
+  "steps": [
+   {"key": "welcome", "day": 0, "brief": "Welcome; run the first scan; where the score and the fix list are; reply for help."},
+   {"key": "first_fix", "day": 2, "brief": "Suggest approving the first drafted fix (llms.txt or crawler rules) as a pull request."},
+   {"key": "check_in", "day": 6, "brief": "Ask whether the score explanation is clear; mention the weekly report."}
+  ]
+ },
+ "support": {
+  "addresses": ["hello@aeorank.dev"],
+  "sensitive_words": [],
+  "help_facts": ["Scores update after each scan.", "Each fix arrives as a pull request that you approve.", "The free command-line scanner gives the same score as the dashboard."]
+ },
+ "share_first_name": true,
+ "reports": {
+  "every_days": 7,
+  "labels": {"score": "current score", "score_change": "points change this week", "fixes_opened": "fix pull requests opened", "pages_scanned": "pages scanned"}
+ },
+ "renewals": {
+  "notice_days": {"annual": 30, "monthly": 0},
+  "manage_url": "https://app.aeorank.dev/settings/billing"
+ },
+ "fixed_cost_usd_per_day": 0
+}

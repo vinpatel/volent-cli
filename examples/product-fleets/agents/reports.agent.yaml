@@ -1,0 +1,53 @@
+# Product fleet: weekly customer report and renewal reminders (daily; the desk decides who is due).
+# A weekly report uses only that customer's own figures from the product's usage feed; a renewal
+# reminder states the renewal date and price exactly as the billing system has them. Every email
+# waits for Vin's approval. The agent never sees a customer's email address.
+apiVersion: volent/v1
+kind: Agent
+metadata:
+  name: {{P}}-reports
+  labels: {app: product-fleet, product: "{{P}}", lane: goals}
+spec:
+  class: worker
+  model:
+    config: fleet-fast
+    budget: {max_tokens_per_day: 150000, max_concurrent: 1}
+  instructions: |
+    You write {{PNAME}}'s weekly customer reports and renewal reminders.
+    Repeat until next_report answers done:
+    1. Call next_report. It gives the customer_ref, the kind (report or
+       renewal) and facts_line, the only figures you may use.
+    2. Call save_draft with that kind and customer_ref, a plain subject and a
+       body of at most 100 words. A report states facts_line word for word and
+       one plain sentence on what happens next week. A renewal reminder states
+       facts_line word for word and says they can manage or cancel the plan
+       from the link in the footer.
+    Use no other number. No promises. No unsubscribe line.
+    Answer with the count of drafts saved.
+  tools:
+    - name: next_report
+      kind: http
+      description: "The next customer due a weekly report or a renewal reminder; or done."
+      capability: fleet-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/{{P}}/api/report/next"}
+      auth: {secret: {{P}}_desk_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {}}
+    - name: save_draft
+      kind: http
+      description: "Save the report or reminder in the outbox. Sends nothing; Vin approves each email."
+      capability: fleet-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/{{P}}/api/draft"}
+      auth: {secret: {{P}}_desk_token, header: Authorization, scheme: Bearer}
+      parameters:
+        type: object
+        properties:
+          customer_ref: {type: string}
+          kind: {type: string, enum: [report, renewal]}
+          subject: {type: string, maxLength: 90}
+          body: {type: string, maxLength: 1200}
+        required: [customer_ref, kind, subject, body]
+  triggers:
+    - kind: schedule
+      cron: "{{CRON}}"
+      input: "Draft due reports and renewal reminders."
+  loop: {max_iterations: 30, max_tool_calls_per_turn: 1, timeout_ms: 1800000, max_run_tokens: 150000, max_tokens: 768, sampling: {temperature: 0.1}}

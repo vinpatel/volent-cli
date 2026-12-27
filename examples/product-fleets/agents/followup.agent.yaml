@@ -1,0 +1,48 @@
+# Product fleet: follow-up drafter (daily). Once, a set number of days after a first email with no
+# reply, it drafts a short follow-up. The desk decides who is due (no reply, not unsubscribed, never
+# a second follow-up); the draft waits for Vin's approval like every other email.
+apiVersion: volent/v1
+kind: Agent
+metadata:
+  name: {{P}}-followup
+  labels: {app: product-fleet, product: "{{P}}", lane: goals}
+spec:
+  class: worker
+  model:
+    config: fleet-writer
+    budget: {max_tokens_per_day: 150000, max_concurrent: 1}
+  instructions: |
+    Repeat until next_followup answers done:
+    1. Call next_followup.
+    2. Call save_draft with kind "followup", the prospect_id, a short subject
+       and a body of at most 50 plain words: a polite nudge about the first
+       email and one question. No numbers, no competitor names, never "fully
+       autonomous", no unsubscribe line.
+    Answer with the count of follow-ups drafted.
+  tools:
+    - name: next_followup
+      kind: http
+      description: "The next prospect due its single follow-up; or done."
+      capability: fleet-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/{{P}}/api/followup/next"}
+      auth: {secret: {{P}}_desk_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {}}
+    - name: save_draft
+      kind: http
+      description: "Save the follow-up draft in the outbox. Sends nothing; Vin approves each email."
+      capability: fleet-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/{{P}}/api/draft"}
+      auth: {secret: {{P}}_desk_token, header: Authorization, scheme: Bearer}
+      parameters:
+        type: object
+        properties:
+          prospect_id: {type: string}
+          kind: {type: string, enum: [followup]}
+          subject: {type: string, maxLength: 90}
+          body: {type: string, maxLength: 800}
+        required: [prospect_id, kind, subject, body]
+  triggers:
+    - kind: schedule
+      cron: "{{CRON}}"
+      input: "Draft today's follow-ups."
+  loop: {max_iterations: 30, max_tool_calls_per_turn: 1, timeout_ms: 1800000, max_run_tokens: 150000, max_tokens: 768, sampling: {temperature: 0.3}}

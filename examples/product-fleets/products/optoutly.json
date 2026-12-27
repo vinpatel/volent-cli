@@ -1,0 +1,62 @@
+{
+ "_comment": "Optoutly's fleet rules. Product facts and numbers here are the only ones the agents may use. B2B outreach only: Optoutly is never cold-emailed to consumers.",
+ "name": "Optoutly",
+ "site_url": "https://optoutly.com",
+ "help_url": "https://optoutly.com",
+ "story": "Optoutly finds your personal listings on people-search sites and asks each site to remove them, then checks again so they stay gone. A person approves anything that shares your details.",
+ "measured_facts": [
+  {"text": "Optoutly's annual Individual plan is $69 a year", "value": "$69", "measured": "2026-11-24, Optoutly price list (COSTING_MODEL.md section 2)"},
+  {"text": "The Family plan covers 4 people for $179 a year", "value": "4 people, $179", "measured": "2026-11-24, Optoutly price list (COSTING_MODEL.md section 2)"}
+ ],
+ "banned_phrases": ["guaranteed removal", "100%", "erase you from the internet", "incogni", "deleteme", "kanary", "optery"],
+ "sender": {
+  "outreach_from": "Vin Patel <vin@outreach.volent.dev>",
+  "outreach_reply_to": "vin@outreach.volent.dev",
+  "outreach_name": "Vin Patel, Optoutly",
+  "customer_from": "Optoutly <support@optoutly.com>",
+  "customer_reply_to": "support@optoutly.com",
+  "unsubscribe_mailto": "unsubscribe@outreach.volent.dev",
+  "postal_address": "POSTAL_ADDRESS_TODO"
+ },
+ "caps": {"outreach_per_day": 5, "customer_per_day": 50},
+ "prospecting": {
+  "_comment": "Businesses only: small firms whose staff are listed publicly (offer the Family plan as a staff benefit) and privacy writers (partner links). source_hosts stays empty until Vin checks a directory's terms.",
+  "source_hosts": [],
+  "segments": ["small_business", "agency", "privacy_publisher"],
+  "skip_countries": ["DE", "AT"],
+  "per_day": 10
+ },
+ "outreach": {"followup_after_days": 4},
+ "marketing": {
+  "posts_per_day": 1,
+  "channels": ["x", "linkedin", "blog"],
+  "topics": [
+   "How people-search sites get your address, in plain words",
+   "What a removal request is and why it has to be repeated",
+   "Why Optoutly asks a person before sharing your details with a site",
+   "One small step that makes your address harder to find"
+  ]
+ },
+ "onboarding": {
+  "steps": [
+   {"key": "welcome", "day": 0, "brief": "Welcome; what happens in the first week (scan, then removal requests); where to see progress; reply to this email for help."},
+   {"key": "first_results", "day": 2, "brief": "Point to the dashboard where the first matches are listed; ask them to confirm which listings are really theirs."},
+   {"key": "check_in", "day": 6, "brief": "Ask whether anything is unclear; mention the weekly report that starts next week."}
+  ]
+ },
+ "support": {
+  "addresses": ["support@optoutly.com"],
+  "sensitive_words": ["stalk", "domestic", "abuser", "restraining", "protective order", "threat", "danger", "unsafe", "my ex"],
+  "help_facts": ["Removal requests go out within days of sign-up; sites answer on their own schedule.", "The dashboard lists every listing found and its removal status.", "Optoutly re-checks removed listings and asks again if one comes back."]
+ },
+ "share_first_name": false,
+ "reports": {
+  "every_days": 7,
+  "labels": {"listings_found": "listings found", "removals_requested": "removal requests sent", "removals_confirmed": "removals confirmed", "rechecks": "re-checks done"}
+ },
+ "renewals": {
+  "notice_days": {"annual": 30, "monthly": 0},
+  "manage_url": "https://optoutly.com/account/billing"
+ },
+ "fixed_cost_usd_per_day": 0
+}

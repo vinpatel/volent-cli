@@ -1,0 +1,52 @@
+# Product fleet: onboarding guide (every two hours). Drafts the next due onboarding email for each
+# new paying customer (welcome, first results, check-in). It sees a customer reference and the
+# plan, never the customer's email address: the desk adds the address when it sends, after Vin
+# approves the exact email.
+apiVersion: volent/v1
+kind: Agent
+metadata:
+  name: {{P}}-onboarding
+  labels: {app: product-fleet, product: "{{P}}", lane: goals}
+spec:
+  class: worker
+  model:
+    config: fleet-fast
+    budget: {max_tokens_per_day: 150000, max_concurrent: 1}
+  instructions: |
+    You help new {{PNAME}} customers get started.
+    Repeat until next_onboarding answers done:
+    1. Call next_onboarding. It gives the customer_ref, the step, a brief and
+       the facts you may use.
+    2. Call save_draft with kind "onboarding", that customer_ref and step, a
+       plain subject and a body of at most 120 words that follows the brief.
+       Greet by first name if one is given, else "Hi". No numbers unless a
+       fact as given, no promises about results, no unsubscribe line.
+    Answer with the count of drafts saved.
+  tools:
+    - name: next_onboarding
+      kind: http
+      description: "The next customer due an onboarding step; or done."
+      capability: fleet-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/{{P}}/api/onboarding/next"}
+      auth: {secret: {{P}}_desk_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {}}
+    - name: save_draft
+      kind: http
+      description: "Save the onboarding email in the outbox. Sends nothing; Vin approves each email."
+      capability: fleet-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/{{P}}/api/draft"}
+      auth: {secret: {{P}}_desk_token, header: Authorization, scheme: Bearer}
+      parameters:
+        type: object
+        properties:
+          customer_ref: {type: string}
+          kind: {type: string, enum: [onboarding]}
+          step: {type: string}
+          subject: {type: string, maxLength: 90}
+          body: {type: string, maxLength: 1500}
+        required: [customer_ref, kind, step, subject, body]
+  triggers:
+    - kind: schedule
+      cron: "{{CRON}}"
+      input: "Draft due onboarding emails."
+  loop: {max_iterations: 30, max_tool_calls_per_turn: 1, timeout_ms: 1800000, max_run_tokens: 150000, max_tokens: 768, sampling: {temperature: 0.2}}

@@ -1,0 +1,41 @@
+# Product fleet: sender (every 15 minutes). Sends only emails Vin has approved, one at a time: it
+# asks the desk for the next approved email and tells the desk to send it. The desk recomputes the
+# email's sha256 and sends it only if it is exactly what Vin approved, under the daily caps and not
+# to a suppressed address. The Resend key is held by the desk, not by the volary. Each send's
+# provider id comes back as the receipt and is kept in this agent's journal and the signed record.
+apiVersion: volent/v1
+kind: Agent
+metadata:
+  name: {{P}}-sender
+  labels: {app: product-fleet, product: "{{P}}", lane: done}
+spec:
+  class: worker
+  model:
+    config: fleet-fast
+    budget: {max_tokens_per_day: 200000, max_concurrent: 1}
+  instructions: |
+    Repeat until next_send answers done:
+    1. Call next_send.
+    2. Call dispatch with the item_id it gave.
+    Never send anything next_send did not give you. Answer with the count
+    sent and the desk's reason for stopping.
+  tools:
+    - name: next_send
+      kind: http
+      description: "The next email a person approved that may go now; or done (nothing approved, or a cap reached)."
+      capability: fleet-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/{{P}}/api/send/next"}
+      auth: {secret: {{P}}_desk_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {}}
+    - name: dispatch
+      kind: http
+      description: "Send one approved email. The desk refuses anything not approved or changed since approval. Returns the provider's id (the receipt)."
+      capability: fleet-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/{{P}}/api/send/dispatch"}
+      auth: {secret: {{P}}_desk_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {item_id: {type: string}}, required: [item_id]}
+  triggers:
+    - kind: schedule
+      cron: "{{CRON}}"
+      input: "Send the approved emails."
+  loop: {max_iterations: 41, max_tool_calls_per_turn: 1, timeout_ms: 900000, max_run_tokens: 200000, max_tokens: 512, sampling: {temperature: 0}}

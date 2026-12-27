@@ -1,0 +1,15 @@
+{
+ "_comment": "The fleet desk's production rules. fleets-go-live.sh writes the real copy (postal address, digest address, desk URL, directory hosts). Every product file is in products/.",
+ "products": {"optoutly": "products/optoutly.json", "aeorank": "products/aeorank.json"},
+ "public_url": "https://desk.volent.dev",
+ "digest_to": "DIGEST ADDRESS NOT SET",
+ "digest_from": "VOLENT fleets <fleets@outreach.volent.dev>",
+ "resend_base": "https://api.resend.com",
+ "proof": {"start": "2026-12-27", "end": "2027-01-03", "goal": "real revenue for Optoutly and AEOrank, every function run by agents on VOLENT, every send approved by Vin"},
+ "count_test_mode": false,
+ "banned_phrases": ["better than", "fully autonomous", "autonomous company", "best in the world", "e2b", "vercel", "daytona", "modal labs", "nullbox", "agentpaas", "gotohuman", "humanlayer", "megaport", "latitude.sh"],
+ "word_limits": {"first": 160, "followup": 90, "onboarding": 180, "report": 180, "renewal": 120, "support": 220, "post": 120},
+ "sensitive_words": ["refund", "chargeback", "dispute", "lawyer", "attorney", "legal", "lawsuit", "sue ", "court", "police", "gdpr", "ccpa", "delete my data", "delete my account", "data request", "access request", "privacy request", "breach", "hacked", "password", "fraud", "cancel", "complaint", "regulator", "ftc", "harass", "suicide", "self-harm", "ssn", "social security"],
+ "unsubscribe_words": ["unsubscribe", "remove me", "stop emailing", "not interested"],
+ "meeting_words": ["call", "meeting", "calendar", "book", "chat", "talk", "demo"]
+}

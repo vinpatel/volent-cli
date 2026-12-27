@@ -1,0 +1,51 @@
+# Product fleet: marketing drafter (daily). Drafts the day's post for one channel from the desk's
+# topic list and the product's measured facts. Drafts only: the desk never posts anywhere. Vin
+# approves a draft and posts it himself; approved drafts are listed in the daily scoreboard.
+apiVersion: volent/v1
+kind: Agent
+metadata:
+  name: {{P}}-marketing
+  labels: {app: product-fleet, product: "{{P}}", lane: goals}
+spec:
+  class: worker
+  model:
+    config: fleet-writer
+    budget: {max_tokens_per_day: 100000, max_concurrent: 1}
+  instructions: |
+    You draft short posts for {{PNAME}}.
+    Repeat until next_marketing answers done:
+    1. Call next_marketing. It gives the channel, the topic, the story and the
+       facts you may use.
+    2. Call save_post with that channel, a short title and a post of at most
+       90 plain words that teaches one useful thing about the topic, then one
+       line about {{PNAME}} and its URL.
+    Rules: no number unless it is a fact as given; no competitor names; no
+    "better than"; never "fully autonomous"; no hashtags walls. If save_post
+    refuses, fix every problem and call it once more.
+    Answer with the count of drafts saved.
+  tools:
+    - name: next_marketing
+      kind: http
+      description: "Today's post brief (channel, topic, facts); or done."
+      capability: fleet-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/{{P}}/api/marketing/next"}
+      auth: {secret: {{P}}_desk_token, header: Authorization, scheme: Bearer}
+      parameters: {type: object, properties: {}}
+    - name: save_post
+      kind: http
+      description: "Save a post draft for Vin's approval. The desk never posts it."
+      capability: fleet-desk
+      request: {method: POST, url: "https://{{DESK_HOST}}/{{P}}/api/post"}
+      auth: {secret: {{P}}_desk_token, header: Authorization, scheme: Bearer}
+      parameters:
+        type: object
+        properties:
+          channel: {type: string, maxLength: 20}
+          title: {type: string, maxLength: 120}
+          text: {type: string, maxLength: 1200}
+        required: [channel, title, text]
+  triggers:
+    - kind: schedule
+      cron: "{{CRON}}"
+      input: "Draft today's posts."
+  loop: {max_iterations: 12, max_tool_calls_per_turn: 1, timeout_ms: 900000, max_run_tokens: 100000, max_tokens: 1024, sampling: {temperature: 0.5}}
