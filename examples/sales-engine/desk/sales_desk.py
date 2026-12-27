@@ -56,6 +56,8 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+SALES_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
 LOCK = threading.Lock()
 DAY = 86400
 WEBHOOK_WINDOW_S = 300
@@ -235,6 +237,11 @@ class Desk:
             return 429, {"error": "daily_prospect_limit", "limit": self.r.daily_new_prospects}
         dom = domain(a["website"])
         email = (a.get("contact_email") or "").strip().lower()
+        if email and not SALES_EMAIL.fullmatch(email):
+            return 422, {"error": "bad_email", "detail": "one address, exactly as written on the source page"}
+        su = urllib.parse.urlsplit(src)
+        if su.query or su.fragment or (email and email.split("@")[0] + "@" in urllib.parse.unquote(src).lower()):
+            return 422, {"error": "source_not_allowed", "detail": "source_url must be the listing page itself (no query or fragment, no address in it)"}
         for p in self.s["prospects"].values():
             if p["domain"] == dom or (email and p.get("contact_email") == email):
                 return 200, {"saved": False, "duplicate": p["id"]}
@@ -243,7 +250,8 @@ class Desk:
                 page = fetch_source(self.r, src).lower()
             except (urllib.error.URLError, OSError) as e:
                 return 422, {"error": "source_unreadable", "detail": str(e)[:200]}
-            if email not in page:
+            on_page = {m.group(0).rstrip(".") for m in SALES_EMAIL.finditer(html.unescape(urllib.parse.unquote(page)))}
+            if email not in on_page:                 # whole addresses only: part of a longer one is a guess
                 self.st.event("prospect_refused", why="email_not_on_source", source_url=src)
                 return 422, {"error": "email_not_on_source",
                              "detail": "the contact email must appear on the source page; never guess an address"}

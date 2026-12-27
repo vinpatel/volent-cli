@@ -32,6 +32,9 @@ volary) or delete `<product>-sender`. Approved emails stay in the outbox; nothin
 - B2B outreach only. Optoutly is never cold-emailed to consumers: its prospects are businesses
   (staff-privacy benefit) and privacy publishers (partner links).
 - One follow-up per prospect, never after a reply, never after an unsubscribe.
+- Both products' outreach comes from the same sender, so one opt-out (link, reply, the
+  List-Unsubscribe mailbox, bounce or complaint) stops outreach from every product. Any mail to
+  the unsubscribe mailbox is an opt-out, whatever it says.
 - Unsubscribes, bounces and complaints are honoured at once and for good, for prospects and for
   customers' optional emails (onboarding tips and weekly reports). Renewal notices and replies to
   a customer's own ticket are service messages and still go.
@@ -53,7 +56,11 @@ volary) or delete `<product>-sender`. Approved emails stay in the outbox; nothin
    `prospecting.source_hosts`. Until then the prospectors are not created.
 4. **Stripe webhooks** from each product's Stripe account to `https://<desk>/<product>/hooks/stripe`
    (events: `checkout.session.completed`, `invoice.paid`, `customer.subscription.updated`,
-   `customer.subscription.deleted`, `charge.refunded`), signing secret into the desk.
+   `customer.subscription.deleted`, `charge.refunded`), signing secret into the desk. If both
+   products share one Stripe account (Mindtrades), both endpoints receive every event, so fill in
+   `stripe.product_ids` (or `price_ids`, `payment_links`) in each product's file: the desk adopts a
+   customer, sends onboarding and counts revenue only from events naming that product. Until it is
+   filled in, no customer is adopted.
 5. **Resend inbound** for `support@optoutly.com` and `hello@aeorank.dev`, and for the outreach
    reply-to, with the webhook to `https://<desk>/<product>/hooks/resend`.
 6. **Usage feed** (optional for week one): each product's app posts each customer's weekly figures

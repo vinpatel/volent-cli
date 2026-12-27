@@ -110,6 +110,23 @@ def email_sha(e):
     return hashlib.sha256(json.dumps(canon, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def emails_on_page(page):
+    """Every address written on a page, whole (so a guessed part of a longer address never matches)."""
+    t = html.unescape(urllib.parse.unquote(page or "")).lower()
+    return {m.group(0).rstrip(".") for m in EMAIL.finditer(t)}
+
+
+def source_problem(src, email):
+    """A source URL must be a plain page: no query or fragment (a search page echoes what it is asked),
+    and the address must not be in the URL itself (a not-found page may echo its path)."""
+    u = urllib.parse.urlsplit(src)
+    if u.query or u.fragment:
+        return "source_url must be the listing page itself, without a query or fragment"
+    if email and email.split("@")[0] + "@" in urllib.parse.unquote(src).lower():
+        return "the contact email is in the source URL; it must be written on the page"
+    return None
+
+
 def redact(text):
     """Contact details out of support text before a model sees it."""
     return PHONE.sub("[phone]", EMAIL.sub("[email]", text or ""))
@@ -366,7 +383,9 @@ class Product:
         if self.postal_missing() and it["kind"] != "support":
             return "postal_address_not_set", False
         to = e["to"][0]
-        if it["kind"] in OUTREACH + ("onboarding", "report") and self.suppressed(to):
+        if it["kind"] in OUTREACH and self.desk.outreach_suppressed(to):
+            return "suppressed", True                 # one opt-out covers every product's outreach (same sender)
+        if it["kind"] in ("onboarding", "report") and self.suppressed(to):
             return "suppressed", True
         if it["kind"] in OUTREACH:
             p = self.s["prospects"].get(it.get("prospect_id"), {})
@@ -463,6 +482,12 @@ class Product:
             return 429, {"error": "daily_prospect_limit"}
         dom = domain(a["website"])
         email = (a.get("contact_email") or "").strip().lower()
+        if email and not EMAIL.fullmatch(email):
+            return 422, {"error": "bad_email", "detail": "one address, exactly as written on the source page"}
+        why = source_problem(src, email)
+        if why:
+            self.st.event("prospect_refused", why="source_url_shape", source_url=src)
+            return 422, {"error": "source_not_allowed", "detail": why}
         for p in self.s["prospects"].values():
             if p["domain"] == dom or (email and p.get("contact_email") == email):
                 return 200, {"saved": False, "duplicate": p["id"]}
@@ -471,10 +496,10 @@ class Product:
                 page = self.desk.fetch_source(src).lower()
             except (urllib.error.URLError, OSError) as e:
                 return 422, {"error": "source_unreadable", "detail": str(e)[:200]}
-            if email not in page:
+            if email not in emails_on_page(page):
                 self.st.event("prospect_refused", why="email_not_on_source", source_url=src)
                 return 422, {"error": "email_not_on_source", "detail": "the contact email must appear on the source page; never guess an address"}
-            if self.suppressed(email):
+            if self.desk.outreach_suppressed(email):
                 return 200, {"saved": False, "suppressed": True}
         pid = "p_" + secrets.token_hex(4)
         self.s["prospects"][pid] = {
@@ -486,7 +511,7 @@ class Product:
 
     def next_write(self):
         for p in self._ordered("prospects"):
-            if p["status"] == "new" and not self.suppressed(p["contact_email"]):
+            if p["status"] == "new" and not self.desk.outreach_suppressed(p["contact_email"]):
                 slug = urllib.parse.urlsplit(p["source_url"]).path.rstrip("/").rsplit("/", 1)[-1]
                 return 200, {"prospect_id": p["id"], "company": p["name"], "slug": slug, "segment": p["segment"],
                              "story": self.c["story"], "facts": [f["text"] for f in self.facts()],
@@ -495,7 +520,7 @@ class Product:
 
     def followup_due(self, p):
         return (p["status"] == "sent" and p.get("first_sent_at") and not p.get("replied_at") and not p.get("suppressed_at")
-                and not p.get("followup_sent_at") and not self.suppressed(p["contact_email"])
+                and not p.get("followup_sent_at") and not self.desk.outreach_suppressed(p["contact_email"])
                 and self.now() - p["first_sent_at"] >= int(self.c["outreach"]["followup_after_days"]) * DAY
                 and not any(i["kind"] == "followup" and i.get("prospect_id") == p["id"] and i["status"] in ("pending", "approved", "sent")
                             for i in self.s["items"].values()))
@@ -752,18 +777,30 @@ class Product:
         to = " ".join(d.get("to") or []).lower()
         subject, text = d.get("subject") or "", d.get("text") or ""
         support_addrs = [x.lower() for x in self.c.get("support", {}).get("addresses", [])]
+        unsub_addrs = {(q.c["sender"].get("unsubscribe_mailto") or "").lower() for q in self.desk.products.values()} - {""}
+        if addr and any(u in to for u in unsub_addrs):
+            # List-Unsubscribe mailto: any mail to this address is an opt-out, whatever it says
+            for q in self.desk.products.values():
+                q.suppress(addr, "mailto_unsubscribe")
+            return {"handled": "unsubscribe"}
         if not any(s in to for s in support_addrs):
-            for p in self.s["prospects"].values():
-                if p["contact_email"] and p["contact_email"] == addr:
-                    p["replied_at"] = p.get("replied_at") or self.now()
-                    low = (subject + "\n" + text).lower()
-                    if any(w in low for w in self.desk.c.get("unsubscribe_words", [])):
-                        self.suppress(addr, "reply_unsubscribe", "p." + p["id"])
-                        return {"handled": "unsubscribe", "prospect_id": p["id"]}
-                    p["meeting_asked"] = p.get("meeting_asked") or any(w in low for w in self.desk.c.get("meeting_words", []))
-                    p["status"] = "replied"
-                    self.st.event("replied", id=p["id"], meeting_asked=p["meeting_asked"])
-                    return {"handled": "reply", "prospect_id": p["id"], "meeting_asked": p["meeting_asked"]}
+            # Resend webhooks are account-wide, so every product's hook sees every inbound email. Outreach
+            # replies go to one shared address: match the prospect in whichever product wrote to them.
+            # Anything else not sent to this product's support address is not this product's business.
+            for q in [self] + [x for x in self.desk.products.values() if x is not self]:
+                for p in q.s["prospects"].values():
+                    if p["contact_email"] and p["contact_email"] == addr:
+                        p["replied_at"] = p.get("replied_at") or q.now()
+                        low = (subject + "\n" + text).lower()
+                        if any(w in low for w in self.desk.c.get("unsubscribe_words", [])):
+                            for x in self.desk.products.values():
+                                x.suppress(addr, "reply_unsubscribe", ("p." + p["id"]) if x is q else None)
+                            return {"handled": "unsubscribe", "product": q.id, "prospect_id": p["id"]}
+                        p["meeting_asked"] = p.get("meeting_asked") or any(w in low for w in self.desk.c.get("meeting_words", []))
+                        p["status"] = "replied"
+                        q.st.event("replied", id=p["id"], meeting_asked=p["meeting_asked"])
+                        return {"handled": "reply", "product": q.id, "prospect_id": p["id"], "meeting_asked": p["meeting_asked"]}
+            return {"handled": "ignored", "why": "not addressed to this product's support address"}
         tk = self.add_ticket(d.get("from") or "", subject, text, "email")
         return {"handled": "ticket", "ticket_id": tk["id"], "escalated": tk["status"] == "escalated"}
 
@@ -786,6 +823,26 @@ class Product:
                 p.update(suppressed_at=self.now(), suppressed_why=why, status="suppressed")
         self.st.event("suppressed", email_sha256=hashlib.sha256(email.encode()).hexdigest()[:16], why=why, ref=ref)
 
+    def stripe_mine(self, typ, o):
+        """True/False when the event names a Stripe product, price or payment link; None when it names none.
+        Both products may share one Stripe account, whose webhooks then deliver every event to both."""
+        sc = self.c.get("stripe") or {}
+        ids = set(sc.get("product_ids", [])) | set(sc.get("price_ids", []))
+        links = set(sc.get("payment_links", []))
+        seen = []
+        md = o.get("metadata") or {}
+        if md.get("product"):
+            seen.append(md["product"] == self.id)
+        if o.get("payment_link"):
+            seen.append(o["payment_link"] in links)
+        rows = ((o.get("lines") or {}).get("data") or []) + ((o.get("items") or {}).get("data") or [])
+        for ln in rows:
+            pr = ln.get("price") or ln.get("plan") or {}
+            for k in (pr.get("product"), pr.get("id")):
+                if k:
+                    seen.append(k in ids)
+        return any(seen) if seen else None
+
     def stripe_event(self, ev):
         typ, o = ev.get("type", ""), (ev.get("data") or {}).get("object") or {}
         live = bool(ev.get("livemode"))
@@ -793,6 +850,11 @@ class Product:
         if not cid:
             return {"handled": "ignored", "why": "no customer"}
         c = next((x for x in self.s["customers"].values() if x["stripe_customer"] == cid), None)
+        mine = self.stripe_mine(typ, o)
+        if mine is False or (mine is None and typ in ("checkout.session.completed", "invoice.paid")):
+            # never adopt another product's customer: no onboarding, reports or revenue from its events
+            self.st.event("stripe_ignored", type=typ, why="not this product" if mine is False else "names no product of ours")
+            return {"handled": "ignored", "why": "not this product's Stripe product, price or payment link"}
 
         def ensure(email, name):
             nonlocal c
@@ -927,12 +989,24 @@ class Desk:
             self.products[pid] = Product(pid, pc, self)
         self.dg = Store(data, "_scoreboard", clock)
 
+    def outreach_suppressed(self, email):
+        e = (email or "").lower()
+        return bool(e) and any(e in p.s["suppressed"] for p in self.products.values())
+
     def fetch_source(self, url):
         for pre, local in self.c.get("source_rewrite", {}).items():   # test only
             if url.startswith(pre):
                 url = local + url[len(pre):]
+        host = urllib.parse.urlsplit(url).hostname
+
+        class SameHost(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+                if urllib.parse.urlsplit(newurl).hostname != host:      # an open redirect must not lend a page
+                    raise urllib.error.URLError("source redirects to another host")
+                return super().redirect_request(req, fp, code, msg, hdrs, newurl)
+
         req = urllib.request.Request(url, headers={"User-Agent": "volent-fleet-desk/1 (source check)"})
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with urllib.request.build_opener(SameHost).open(req, timeout=20) as r:
             return r.read(2_000_000).decode("utf-8", "replace")
 
     def resend(self, email, idem, tags=None):
@@ -1047,8 +1121,11 @@ class Desk:
         subj = "Scoreboard: %d paying, $%.2f revenue, %d waiting for you" % (
             t["paying_customers"], t["revenue_usd"], sum(sum(x["waiting_for_approval"].values()) for x in sb["products"].values()))
         rec = {"at": sb["generated_at"], "scoreboard": sb, "text": text}
-        sent = self.resend({"from": self.c["digest_from"], "to": [self.c["digest_to"]], "subject": subj, "text": text},
-                           "scoreboard-" + day_of(self.clock.now()))
+        if "@" not in self.c.get("digest_to", ""):
+            sent = {"sent": False, "why": "digest_to not set"}
+        else:
+            sent = self.resend({"from": self.c["digest_from"], "to": [self.c["digest_to"]], "subject": subj, "text": text},
+                               "scoreboard-" + day_of(self.clock.now()))
         rec["email"] = sent
         self.dg.s.setdefault("digests", []).append({"at": rec["at"], "email": sent, "total": sb["total"]})
         self.dg.s["digests"] = self.dg.s["digests"][-60:]
@@ -1306,7 +1383,8 @@ def make_handler(desk, test_clock):
                 else:
                     return self.reply(404, {"error": "not_found"})
                 p.s["webhook_ids"][wid] = time.time()
-                p.st.save()
+                for q in desk.products.values():
+                    q.st.save()
             return self.reply(200, out)
 
         def agent_api(self, p, route, raw):

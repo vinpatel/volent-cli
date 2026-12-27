@@ -258,6 +258,14 @@ A1 = sorted(rep("aeorank")["prospects"].values(), key=lambda x: x["created_at"])
 st, b = agent_call("optoutly", "prospects", {"name": "Guessed Co", "website": "https://guessed.example/", "contact_email": "jane.doe@harbor-realty.example",
                                             "source_url": P1[0]["source_url"], "segment": "small_business"})
 check("a guessed email is refused (not on the source page)", st == 422 and b.get("error") == "email_not_on_source", "HTTP %s %s" % (st, b.get("error")))
+real = P1[0]["contact_email"]
+st1, b1 = agent_call("optoutly", "prospects", {"name": "Part Co", "website": "https://part-guess.example/", "contact_email": real[2:],
+                                              "source_url": P1[0]["source_url"], "segment": "small_business"})
+st2, b2 = agent_call("optoutly", "prospects", {"name": "Echo Co", "website": "https://echo-guess.example/", "contact_email": "owner@echo-guess.example",
+                                              "source_url": P1[0]["source_url"] + "?q=owner@echo-guess.example", "segment": "small_business"})
+check("a guessed address that is only part of one on the page, and a source URL that would echo the guess, are refused",
+      st1 == 422 and b1.get("error") == "email_not_on_source" and st2 == 422 and b2.get("error") == "source_not_allowed",
+      "part HTTP %s %s; echo HTTP %s %s" % (st1, b1.get("error"), st2, b2.get("error")))
 st, b = agent_call("aeorank", "prospects", {"name": "Elsewhere", "website": "https://elsewhere.example/", "source_url": "https://scrape-me.example/list", "segment": "agency"})
 check("a source outside the allow list is refused", st == 422 and b.get("error") == "source_not_allowed", "HTTP %s %s" % (st, b.get("error")))
 st, b = agent_call("aeorank", "write/next", token="optoutly_agent")
@@ -341,18 +349,26 @@ st_bad, _ = stripe("optoutly", {"id": "evt_forged", "type": "invoice.paid", "liv
 desk_now = now_s + 0  # renewal dates are relative to the desk clock, which is real time on day 1
 evs = [("optoutly", {"id": "evt_c1", "type": "invoice.paid", "livemode": False, "data": {"object": {
            "customer": "cus_sim_one", "customer_email": "sim.one@customer.example", "customer_name": "Sim One", "amount_paid": 6900, "currency": "usd",
-           "lines": {"data": [{"period": {"end": int(desk_now + 33 * 86400)}, "price": {"unit_amount": 6900, "nickname": "Individual annual", "recurring": {"interval": "year"}}}]}}}}),
+           "lines": {"data": [{"period": {"end": int(desk_now + 33 * 86400)}, "price": {"product": "prod_sim_optoutly", "unit_amount": 6900, "nickname": "Individual annual", "recurring": {"interval": "year"}}}]}}}}),
        ("optoutly", {"id": "evt_c2a", "type": "checkout.session.completed", "livemode": False, "data": {"object": {
-           "customer": "cus_sim_two", "mode": "subscription", "customer_details": {"email": "sim.two@customer.example", "name": "Sim Two"}, "metadata": {"plan": "Individual monthly"}}}}),
+           "customer": "cus_sim_two", "mode": "subscription", "customer_details": {"email": "sim.two@customer.example", "name": "Sim Two"}, "metadata": {"plan": "Individual monthly", "product": "optoutly"}}}}),
        ("optoutly", {"id": "evt_c2b", "type": "invoice.paid", "livemode": False, "data": {"object": {
            "customer": "cus_sim_two", "amount_paid": 899, "currency": "usd",
-           "lines": {"data": [{"period": {"end": int(desk_now + 30 * 86400)}, "price": {"unit_amount": 899, "nickname": "Individual monthly", "recurring": {"interval": "month"}}}]}}}}),
+           "lines": {"data": [{"period": {"end": int(desk_now + 30 * 86400)}, "price": {"product": "prod_sim_optoutly", "unit_amount": 899, "nickname": "Individual monthly", "recurring": {"interval": "month"}}}]}}}}),
        ("aeorank", {"id": "evt_c3", "type": "invoice.paid", "livemode": False, "data": {"object": {
            "customer": "cus_sim_three", "customer_email": "sim.three@customer.example", "customer_name": "Sam Rivera", "amount_paid": 2900, "currency": "usd",
-           "lines": {"data": [{"period": {"end": int(desk_now + 30 * 86400)}, "price": {"unit_amount": 2900, "nickname": "Pro", "recurring": {"interval": "month"}}}]}}}})]
+           "lines": {"data": [{"period": {"end": int(desk_now + 30 * 86400)}, "price": {"product": "prod_sim_aeorank", "unit_amount": 2900, "nickname": "Pro", "recurring": {"interval": "month"}}}]}}}})]
 codes = [stripe(p, e)[0] for p, e in evs]
 dup = stripe("optoutly", evs[0][1])[1]
+# one shared Stripe account delivers every event to both products' webhooks: each product adopts only its own
+cross = [stripe("optoutly", dict(evs[3][1], id="evt_c3_shared"))[1], stripe("aeorank", dict(evs[0][1], id="evt_c1_shared"))[1],
+         stripe("aeorank", {"id": "evt_noprod", "type": "invoice.paid", "livemode": False, "data": {"object": {
+             "customer": "cus_sim_four", "customer_email": "sim.four@customer.example", "amount_paid": 500, "lines": {"data": [{}]}}}})[1]]
 cust = {p: list(rep(p)["customers"].values()) for p in PRODUCTS}
+check("with one shared Stripe account, each product ignores the other product's events and events naming no product of its own",
+      all(x.get("handled") == "ignored" for x in cross) and len(cust["optoutly"]) == 2 and len(cust["aeorank"]) == 1
+      and not any(c["email"] == "sim.four@customer.example" for p in PRODUCTS for c in cust[p]),
+      json.dumps([x.get("handled") for x in cross]))
 check("a forged Stripe event is refused; signed ones make 3 paying customers (2 Optoutly, 1 AEOrank); a replayed event is ignored",
       st_bad == 401 and codes == [200] * 4 and len(cust["optoutly"]) == 2 and len(cust["aeorank"]) == 1 and dup.get("duplicate") is True,
       "forged HTTP %s, signed %s" % (st_bad, codes))

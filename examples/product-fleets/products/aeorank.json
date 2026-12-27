@@ -19,6 +19,7 @@
   "unsubscribe_mailto": "unsubscribe@outreach.volent.dev",
   "postal_address": "POSTAL_ADDRESS_TODO"
  },
+ "stripe": {"_comment": "Both products may share one Stripe account. The desk adopts a customer or counts revenue only from events naming one of these Stripe product ids, price ids or payment links (or metadata.product = \"aeorank\"). Fill in at go-live.", "product_ids": [], "price_ids": [], "payment_links": []},
  "caps": {"outreach_per_day": 5, "customer_per_day": 50},
  "prospecting": {
   "_comment": "Marketing and SEO agencies and small SaaS companies that publish a business contact. source_hosts stays empty until Vin checks a directory's terms.",

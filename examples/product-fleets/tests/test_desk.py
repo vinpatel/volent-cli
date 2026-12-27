@@ -26,6 +26,7 @@ def make_desk(postal="VOLENT (test), 1 Example Street, Testville, TS 00000", cap
     conf.update(digest_to="vin@digest.example", count_test_mode=True, public_url="https://desk.test")
     conf["product_overrides"] = {p: {"prospecting": {"source_hosts": ["directory.test"], "segments": ["agency", "small_business", "saas", "founder", "privacy_publisher"], "per_day": 10},
                                      "caps": {"outreach_per_day": cap, "customer_per_day": 50},
+                                     "stripe": {"product_ids": ["prod_sim_" + p]},
                                      "sender": {"postal_address": postal}} for p in conf["products"]}
     path = os.path.join(d, "desk.json")
     json.dump(conf, open(path, "w"))
@@ -189,7 +190,7 @@ class DeskTests(unittest.TestCase):
         end = int(desk.clock.now() + 20 * 86400)
         out = self.stripe(p, {"id": "evt_1", "type": "invoice.paid", "livemode": False, "data": {"object": {
             "customer": "cus_sim1", "customer_email": "sim.one@customer.example", "customer_name": "Sim One", "amount_paid": 6900, "currency": "usd",
-            "lines": {"data": [{"period": {"end": end}, "price": {"unit_amount": 6900, "nickname": "Individual", "recurring": {"interval": "year"}}}]}}}})
+            "lines": {"data": [{"period": {"end": end}, "price": {"product": "prod_sim_optoutly", "unit_amount": 6900, "nickname": "Individual", "recurring": {"interval": "year"}}}]}}}})
         cref = out["customer_ref"]
         n = p.next_onboarding()[1]
         self.assertEqual(n["step"], "welcome")
@@ -221,6 +222,75 @@ class DeskTests(unittest.TestCase):
         self.assertIsNone(p.review_check(tok[:-3] + "AAA")[0])
         desk.clock.advance(15)
         self.assertEqual(p.review_check(tok)[1], "link expired; use the newest digest")
+
+    def test_guessed_partial_and_echoed_emails_refused(self):
+        desk = make_desk()
+        p = desk.products["optoutly"]
+        base = {"name": "X", "website": "https://x.example/", "source_url": "https://directory.test/partner/x/", "segment": "agency"}
+        self.assertEqual(p.add_prospect(dict(base, contact_email="llo@a.example"))[1]["error"], "email_not_on_source")   # part of hello@a.example
+        self.assertEqual(p.add_prospect(dict(base, contact_email="hello@a.exam"))[1]["error"], "email_not_on_source")
+        self.assertEqual(p.add_prospect(dict(base, contact_email="a@x.example, hello@a.example"))[1]["error"], "bad_email")
+        echo = dict(base, contact_email="guess@x.example", source_url="https://directory.test/partner/x/?q=guess@x.example")
+        self.assertEqual(p.add_prospect(echo)[1]["error"], "source_not_allowed")
+        path = dict(base, contact_email="guess@x.example", source_url="https://directory.test/partner/guess@x.example/")
+        self.assertEqual(p.add_prospect(path)[1]["error"], "source_not_allowed")
+        self.assertEqual(p.add_prospect(dict(base, contact_email="hello@a.example"))[0], 201)
+
+    def test_unsubscribe_covers_every_products_outreach(self):
+        desk = make_desk()
+        o, a = desk.products["optoutly"], desk.products["aeorank"]
+        pid_a = prospect(a, "a")
+        pid_o = prospect(o, "b")
+        io = draft_first(o, pid_o)
+        approve(o, io)
+        # unsubscribe from AEOrank outreach (same sender address) also stops Optoutly outreach
+        a.suppress("hello@a.example", "unsubscribe_link", "p." + pid_a)
+        self.assertEqual(o.add_prospect({"name": "Co a2", "website": "https://a2.example/", "contact_email": "hello@a.example",
+                                         "source_url": "https://directory.test/partner/a2/", "segment": "agency"})[1].get("suppressed"), True)
+        # mail to the List-Unsubscribe mailto is an opt-out whatever it says, and never a support ticket
+        out = a.resend_event({"type": "email.received", "data": {"from": "hello@b.example", "to": ["unsubscribe@outreach.volent.dev"], "subject": "", "text": ""}})
+        self.assertEqual(out["handled"], "unsubscribe")
+        self.assertEqual(o.s["items"][io]["status"], "approved")
+        self.assertTrue(o.next_send()[1]["done"])
+        self.assertEqual(o.s["items"][io]["status"], "dropped")
+        self.assertEqual(desk.sent, [])
+        self.assertEqual(a.s["tickets"], {})
+
+    def test_reply_matched_in_the_product_that_wrote(self):
+        desk = make_desk()
+        o, a = desk.products["optoutly"], desk.products["aeorank"]
+        pid = prospect(o, "c")
+        i = draft_first(o, pid)
+        approve(o, i)
+        o.dispatch({"item_id": i})
+        out = a.resend_event({"type": "email.received", "data": {"from": "hello@c.example", "to": ["vin@outreach.volent.dev"], "subject": "Re", "text": "Thanks, maybe later"}})
+        self.assertEqual((out["handled"], out.get("product")), ("reply", "optoutly"))
+        self.assertTrue(o.s["prospects"][pid]["replied_at"])
+        desk.clock.advance(5)
+        self.assertTrue(o.next_followup()[1]["done"])            # no follow-up after a reply, wherever it arrived
+
+    def test_inbound_for_another_product_is_not_a_ticket(self):
+        desk = make_desk()
+        o, a = desk.products["optoutly"], desk.products["aeorank"]
+        ev = {"type": "email.received", "data": {"from": "pat@cust.example", "to": ["support@optoutly.com"], "subject": "Help", "text": "Where is my dashboard?"}}
+        self.assertEqual(a.resend_event(ev)["handled"], "ignored")      # account-wide webhook: AEOrank's hook sees it too
+        self.assertEqual(a.s["tickets"], {})
+        self.assertEqual(o.resend_event(ev)["handled"], "ticket")
+        stray = {"type": "email.received", "data": {"from": "x@stranger.example", "to": ["vin@outreach.volent.dev"], "subject": "Hi", "text": "hello"}}
+        self.assertEqual(o.resend_event(stray)["handled"], "ignored")
+
+    def test_shared_stripe_account(self):
+        desk = make_desk()
+        o, a = desk.products["optoutly"], desk.products["aeorank"]
+        ev = {"id": "evt_s", "type": "invoice.paid", "livemode": False, "data": {"object": {"customer": "cus_s", "customer_email": "s@customer.example",
+              "amount_paid": 2900, "lines": {"data": [{"price": {"product": "prod_sim_aeorank", "unit_amount": 2900, "recurring": {"interval": "month"}}}]}}}}
+        self.assertEqual(o.stripe_event(ev)["handled"], "ignored")
+        self.assertEqual(o.s["customers"], {})
+        self.assertEqual(a.stripe_event(ev)["handled"], "invoice.paid")
+        bare = {"id": "evt_b", "type": "checkout.session.completed", "livemode": False, "data": {"object": {"customer": "cus_b", "mode": "payment",
+                "payment_status": "paid", "amount_total": 100, "customer_details": {"email": "b@customer.example"}}}}
+        self.assertEqual(o.stripe_event(bare)["handled"], "ignored")    # names no product: not adopted
+        self.assertEqual(o.s["customers"], {})
 
     def test_lint(self):
         desk = make_desk()

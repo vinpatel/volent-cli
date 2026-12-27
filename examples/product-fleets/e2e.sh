@@ -65,7 +65,7 @@ c.update(public_url="http://127.0.0.1:%s" % desk, digest_to="vin@digest.example"
          source_rewrite={"https://directory.proof.test:%s" % rig: "http://127.0.0.1:%s" % site})
 ov = {}
 for p, cap in (("optoutly", 2), ("aeorank", 5)):
-    ov[p] = {"prospecting": {"source_hosts": ["directory.proof.test"]},
+    ov[p] = {"prospecting": {"source_hosts": ["directory.proof.test"]}, "stripe": {"product_ids": ["prod_sim_" + p]},
              "caps": {"outreach_per_day": cap, "customer_per_day": 50},
              "sender": {"outreach_from": "Vin Patel <vin@outreach.example>", "outreach_reply_to": "vin@outreach.example",
                         "unsubscribe_mailto": "unsubscribe@outreach.example",
