@@ -2,6 +2,7 @@
  "_comment": "Your rules. Copy to rules.json and edit. Paper trading by default. Not investment advice; you are responsible for your trades.",
  "mode": "paper",
  "live_confirmation": "",
+ "account_number": "",
  "allowed_tickers": ["SPY", "QQQ", "AAPL", "MSFT", "NVDA"],
  "max_order_usd": 1000,
  "max_day_usd": 5000,

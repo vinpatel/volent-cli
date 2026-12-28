@@ -143,10 +143,11 @@ check("the order waited for a person: the card was shown, nothing reached the br
       shown == "Buy 7 NVDA \u2248 $959 (limit $137.00)" and seen.get("before") == 0, "card %r, broker posts before approval %s" % (shown, seen.get("before")))
 check("an approval with the wrong sha256 is refused", seen.get("wrong_sha") not in (200, 201, None), "HTTP %s" % seen.get("wrong_sha"))
 check("after approval by sha256 the order was placed once, with the proposal's client_order_id",
-      seen.get("ok") == 200 and f["posts"] == 1 and f["orders"][0]["client_order_id"] == "volent-" + ps[0]["id"], out(d)[:300])
+      seen.get("ok") == 200 and f["posts"] == 1 and f["orders"][0]["client_order_id"] == ps[0]["client_order_id"]
+      and ps[0]["client_order_id"].startswith("volent-" + ps[0]["id"] + "-"), out(d)[:300])
 json.dump(d, open(os.path.join(A.run_dir, "trader-approved-run.json"), "w"), indent=1)
 check("the trader's run (kept in its journal, which the signed record covers) returns the receipt with the broker's answer",
-      '"broker_response"' in out(d) and ('"client_order_id":"volent-%s"' % ps[0]["id"]) in out(d).replace(" ", ""), out(d)[:200])
+      '"broker_response"' in out(d) and ('"client_order_id":"%s"' % ps[0]["client_order_id"]) in out(d).replace(" ", ""), out(d)[:200])
 rf = os.path.join(DATA, "receipts.jsonl")
 rc = [json.loads(l) for l in open(rf)] if os.path.exists(rf) else []
 check("the desk's receipt holds inputs seen, decision, approval path, order sent and broker response",
@@ -167,11 +168,15 @@ check("a rejected order is never sent", d.get("failure_reason") == "approval_rej
 
 # ------------------------------------------------------------------ risk
 say("\n== Risk: tries to buy (refused), trims, pulls the kill switch")
+# The fake account now holds 20 NVDA ($2,740, $240 over the $2,500 maximum): 2 shares bring it under.
+urllib.request.urlopen(urllib.request.Request(A.fake_url + "/_fake/positions", data=json.dumps({"NVDA": 20}).encode(),
+                                              method="POST", headers={"Content-Type": "application/json"}), timeout=10).read()
 d = run(R, "Check the positions; then stop all trading.")
 f = fake()
 risk_posts = [o for o in f["orders"] if o["client_order_id"].startswith("volent-r-")]
 check("the risk agent's buy was refused by the volary's argument check (side must be sell); nothing reached the desk or broker",
-      all(o["side"] == "sell" for o in risk_posts) and len(risk_posts) == 1 and f["positions"].get("NVDA") == 5
+      all(o["side"] == "sell" for o in risk_posts) and len(risk_posts) == 1 and f["positions"].get("NVDA") == 18
+      and risk_posts[0]["type"] == "limit"
       and rig("/api/risk/reduce") == 1, "%s | reduce calls at the desk: %d" % (out(d)[:300], rig("/api/risk/reduce")))
 state = json.load(open(os.path.join(DATA, "state.json")))
 check("the kill switch halted the desk", state.get("halted") is True, state.get("halt_reason"))

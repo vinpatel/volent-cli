@@ -40,7 +40,7 @@ spec:
       parameters: {type: object, properties: {}}
     - name: reduce_position
       kind: http
-      description: "Sell some or all of one held position (market order, regular hours). Sell only."
+      description: "Trim one position on the owner's list that is over max_position_usd, by at most the whole shares that bring it under (a limit order a little under the last price, regular hours). Sell only. For anything bigger, use kill_switch."
       capability: trading-desk
       request: {method: POST, url: "https://{{DESK_HOST}}/api/risk/reduce"}
       auth: {secret: alpaca_keys, header: Authorization, scheme: Alpaca}

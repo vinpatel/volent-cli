@@ -12,9 +12,14 @@ nothing else. Every order goes through the rules here, in code, never in a promp
   - the limit price must be near the last price (fat-finger band);
   - an order the owner's rules say needs approval can only arrive through the trader's
     approval-gated tool; the no-approval path refuses it;
-  - each proposal is placed at most once: its client_order_id is fixed ("volent-<proposal id>"),
+  - each proposal is placed at most once: its client_order_id is fixed ("volent-<proposal id>-<desk salt>"),
     the desk asks the broker for that id before sending, so a crash or retry never double-places;
-  - the risk agent can only sell what is held, and can pull the kill switch, which cancels every
+  - only the owner's account: keys for any other Alpaca account are refused (rules "account_number",
+    or the account pinned on first use), so a stranger with a free Alpaca account gets nothing;
+  - margin and shorting must be off at the broker too (`lock-account` below turns them off);
+  - open, unfilled orders count against the cash and the position maximum;
+  - the risk agent can only trim a listed position that is over the position maximum, by at most
+    what brings it under, with a limit order; it can pull the kill switch, which cancels every
     open order and refuses every new trader order until the owner resumes (`resume` below);
   - live trading needs mode "live" AND the confirmation sentence in the rules file AND live keys.
 
@@ -26,6 +31,7 @@ request to Alpaca and drops it. It is never stored, logged, echoed or put in a r
     python3 -I trading_desk.py status --data DIR
     python3 -I trading_desk.py resume --data DIR        # after a kill switch, owner only
     python3 -I trading_desk.py receipts --data DIR [-n 20]
+    python3 -I trading_desk.py lock-account --rules rules.json   # margin and shorting off at Alpaca (asks for keys)
 
 Not investment advice. You run it on your own account; you are responsible for your trades.
 """
@@ -36,13 +42,14 @@ import http.server
 import json
 import os
 import re
+import secrets
 import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_DOWN, ROUND_HALF_UP
 
 try:
     from zoneinfo import ZoneInfo
@@ -58,6 +65,7 @@ DISCLAIMER = "Not investment advice. You run it on your own account; you are res
 DEFAULT_RULES = {
     "mode": "paper",
     "live_confirmation": "",
+    "account_number": "",
     "allowed_tickers": ["SPY", "QQQ", "AAPL", "MSFT", "NVDA"],
     "max_order_usd": 1000,
     "max_day_usd": 5000,
@@ -114,6 +122,8 @@ def load_rules(path):
         raise RulesError("price_band_pct must be in (0, 20]")
     if not (1 <= r["proposal_ttl_minutes"] <= 55):
         raise RulesError("proposal_ttl_minutes must be 1-55 (a volary approval lasts at most an hour)")
+    if not isinstance(r["account_number"], str) or (r["account_number"] and not re.match(r"^[A-Za-z0-9-]{4,64}$", r["account_number"])):
+        raise RulesError("account_number must be your Alpaca account number (as in the dashboard), or empty")
     for k in ("approve_every_order", "trading_hours_only", "news", "check_key_prefix"):
         if not isinstance(r[k], bool):
             raise RulesError("%s must be true or false" % k)
@@ -227,9 +237,16 @@ class Desk:
         os.makedirs(os.path.join(data, "proposals"), exist_ok=True)
         self.lock = threading.RLock()
         self.verified = {}  # sha256(key pair) -> expiry; in memory only
+        self.denied = {}    # sha256(key pair) -> expiry: keys the broker or the account pin refused (no upstream call)
         self.state_f = os.path.join(data, "state.json")
         if not os.path.exists(self.state_f):
             atomic_write(self.state_f, {"halted": False, "approved_orders_sent": 0, "days": {}, "seq": {}})
+        s = self.state()
+        if not s.get("desk_salt"):
+            # Makes this desk's client_order_ids its own: a wiped data directory or a second desk on the same
+            # account never reuses an id, so the broker never "adopts" an unrelated earlier order.
+            s["desk_salt"] = secrets.token_hex(4)
+            self.save_state(s)
 
     # ---------------------------------------------------------------- storage
     def state(self):
@@ -273,16 +290,42 @@ class Desk:
         return m.group(1), m.group(2)
 
     def verify(self, c):
-        """The broker must accept the keys before anything is read or changed here: the desk may be
-        reachable from the internet, and a caller without the owner's keys gets nothing and changes nothing."""
+        """The keys must be the OWNER's: the broker must accept them AND they must open the owner's account
+        (rules "account_number", or the account pinned on first use for this mode). The desk may be reachable
+        from the internet; anyone can make a free Alpaca account, so "the broker accepts these keys" is not
+        enough. A caller with any other keys gets nothing and changes nothing."""
         h = hashlib.sha256(("%s:%s" % c).encode()).hexdigest()
-        if self.verified.get(h, 0) > time.time():
+        now = time.time()
+        if self.verified.get(h, 0) > now:
             return
-        st, _ = self.broker.call("trading", "GET", "/v2/account", c)
-        if st != 200:
+        if self.denied.get(h, 0) > now:
+            raise Refused("keys_not_accepted", "these keys were refused a moment ago")
+        st, acct = self.broker.call("trading", "GET", "/v2/account", c)
+        if st != 200 or not isinstance(acct, dict) or not acct.get("id"):
+            self.deny(h)
             raise Refused("keys_not_accepted", "the broker did not accept these keys (HTTP %s)" % st)
-        self.verified = {k: v for k, v in self.verified.items() if v > time.time()}
-        self.verified[h] = time.time() + 600
+        with self.lock:
+            mode, aid, number = self.rules["mode"], str(acct["id"]), str(acct.get("account_number") or "")
+            want = self.rules["account_number"]
+            if want and number != want:
+                self.deny(h)
+                raise Refused("wrong_account", "these keys open another Alpaca account, not the owner's")
+            s = self.state()
+            pinned = s.setdefault("accounts", {}).get(mode)
+            if pinned is None:
+                s["accounts"][mode] = {"id": aid, "account_number": number, "pinned_at": self.clock.now().isoformat()}
+                self.save_state(s)
+                print("trading desk: %s account %s pinned on first use; any other account is refused" % (mode, number or aid), flush=True)
+            elif pinned["id"] != aid:
+                self.deny(h)
+                raise Refused("wrong_account", "these keys open another Alpaca account, not the owner's")
+        self.verified = {k: v for k, v in self.verified.items() if v > now}
+        self.verified[h] = now + 600
+
+    def deny(self, h):
+        now = time.time()
+        self.denied = {k: v for k, v in self.denied.items() if v > now} if len(self.denied) < 10000 else {}
+        self.denied[h] = now + 60
 
     # ---------------------------------------------------------------- broker reads
     def broker_ok(self, st, body, what):
@@ -306,21 +349,59 @@ class Desk:
     def portfolio(self, c):
         acct = self.broker_ok(*self.broker.call("trading", "GET", "/v2/account", c), "account")
         pos = self.broker_ok(*self.broker.call("trading", "GET", "/v2/positions", c), "positions")
-        opn = self.broker_ok(*self.broker.call("trading", "GET", "/v2/orders", c, query={"status": "open"}), "orders")
+        opn = self.broker_ok(*self.broker.call("trading", "GET", "/v2/orders", c, query={"status": "open", "limit": 500}), "orders")
         s = self.state()
+        positions = {}
+        for p in pos:
+            q = int(Decimal(str(p["qty"])))
+            positions[p["symbol"]] = {"qty": q, "qty_available": int(Decimal(str(p.get("qty_available", q)))),
+                                      "market_value": p.get("market_value"), "current_price": p.get("current_price")}
+        # Open, unfilled orders count against the owner's limits: money already promised to a resting buy is not
+        # cash to spend again, and shares already offered in a resting sell are not shares to sell again.
+        open_buy_usd, open_sell_qty = {}, {}
+        for o in opn:
+            left = Decimal(str(o.get("qty") or 0)) - Decimal(str(o.get("filled_qty") or 0))
+            sym = o.get("symbol")
+            if left <= 0:
+                continue
+            if o.get("side") == "buy":
+                px = o.get("limit_price") or (positions.get(sym) or {}).get("current_price") or 0
+                open_buy_usd[sym] = open_buy_usd.get(sym, Decimal(0)) + left * Decimal(str(px))
+            else:
+                open_sell_qty[sym] = open_sell_qty.get(sym, 0) + int(left)
         return {"cash": acct.get("cash"), "equity": acct.get("equity"),
-                "positions": {p["symbol"]: {"qty": int(Decimal(str(p["qty"]))), "market_value": p.get("market_value"),
-                                            "current_price": p.get("current_price")} for p in pos},
+                "non_marginable_buying_power": acct.get("non_marginable_buying_power"),
+                "multiplier": acct.get("multiplier"), "shorting_enabled": acct.get("shorting_enabled"),
+                "positions": positions,
                 "open_orders": [{"symbol": o.get("symbol"), "side": o.get("side"), "qty": o.get("qty"),
-                                 "limit_price": o.get("limit_price"), "client_order_id": o.get("client_order_id")} for o in opn],
+                                 "filled_qty": o.get("filled_qty"), "limit_price": o.get("limit_price"),
+                                 "client_order_id": o.get("client_order_id")} for o in opn],
+                "open_buy_usd": {k: str(v) for k, v in open_buy_usd.items()}, "open_sell_qty": open_sell_qty,
                 "spent_today_usd": str(self.spent_today(s)),
                 "left_today_usd": str(max(Decimal(0), self.rules["max_day_usd"] - self.spent_today(s))),
                 "halted": s["halted"]}
 
+    def account_safe(self, c, port):
+        """No margin, no shorting, at the broker too: not only the desk's own arithmetic. Alpaca paper accounts
+        start with margin and shorting on; `trading_desk.py lock-account` turns both off."""
+        try:
+            margin_off = Decimal(str(port.get("multiplier") or "0")) == 1
+        except InvalidOperation:
+            margin_off = False
+        short_off = port.get("shorting_enabled") is False
+        if not (margin_off and short_off):
+            cfg = self.broker_ok(*self.broker.call("trading", "GET", "/v2/account/configurations", c), "account configurations")
+            margin_off = margin_off or str(cfg.get("max_margin_multiplier")) == "1"
+            short_off = short_off or cfg.get("no_shorting") is True
+        if not margin_off:
+            raise Refused("account_allows_margin", "the Alpaca account has margin on; the owner runs: trading_desk.py lock-account")
+        if not short_off:
+            raise Refused("account_allows_shorting", "the Alpaca account allows shorting; the owner runs: trading_desk.py lock-account")
+
     def is_open(self, c):
-        if not self.rules["trading_hours_only"]:
-            return True
-        if not market_hours_open(self.clock.now()):
+        # The calendar check is the owner's choice; the broker's clock is always checked: a "day" order sent
+        # while the market is closed would wait at the broker and fill at the next open, into the overnight gap.
+        if self.rules["trading_hours_only"] and not market_hours_open(self.clock.now()):
             return False
         b = self.broker_ok(*self.broker.call("trading", "GET", "/v2/clock", c), "clock")
         return b.get("is_open") is True
@@ -348,18 +429,28 @@ class Desk:
         if abs(limit - last) > last * r["price_band_pct"] / 100:
             raise Refused("limit_far_from_price", "limit %s vs last %s" % (money(limit), money(last)))
         port = port or self.portfolio(c)
+        self.account_safe(c, port)
         held = port["positions"].get(symbol, {}).get("qty", 0)
         if side == "buy":
             if self.spent_today() + notional > r["max_day_usd"]:
                 raise Refused("over_day_max", "%s more would pass the day maximum of %s" % (money(notional), money(r["max_day_usd"])))
-            if Decimal(held) * last + notional > r["max_position_usd"]:
-                raise Refused("over_position_max", "the %s position would pass %s" % (symbol, money(r["max_position_usd"])))
-            if notional > Decimal(str(port["cash"] or "0")):
-                raise Refused("not_enough_cash", "no margin: buys must fit in cash")
+            resting = Decimal(port["open_buy_usd"].get(symbol, "0"))
+            if Decimal(held) * last + resting + notional > r["max_position_usd"]:
+                raise Refused("over_position_max", "the %s position (with open buys) would pass %s" % (symbol, money(r["max_position_usd"])))
+            free = Decimal(str(port["cash"] or "0")) - sum((Decimal(v) for v in port["open_buy_usd"].values()), Decimal(0))
+            if port.get("non_marginable_buying_power") is not None:
+                free = min(free, Decimal(str(port["non_marginable_buying_power"])))
+            if notional > free:
+                raise Refused("not_enough_cash", "no margin: buys must fit in cash not already promised to open orders")
         else:
-            if qty > held:
-                raise Refused("no_short", "selling %d %s but only %d held" % (qty, symbol, held))
+            if qty > self.sellable(port, symbol):
+                raise Refused("no_short", "selling %d %s but only %d held and not already offered" % (qty, symbol, self.sellable(port, symbol)))
         return notional, port, snap
+
+    @staticmethod
+    def sellable(port, symbol):
+        p = port["positions"].get(symbol, {})
+        return max(0, min(p.get("qty_available", p.get("qty", 0)), p.get("qty", 0) - port["open_sell_qty"].get(symbol, 0)))
 
     def needs_approval(self, notional):
         r = self.rules
@@ -412,6 +503,8 @@ class Desk:
             s = self.state()
             day = self.clock.now().strftime("%Y%m%d")
             n = s["seq"].get(day, 0) + 1
+            if n > 999:
+                raise Refused("too_many_proposals_today", "at most 999 proposals a day")
             s["seq"] = {day: n}
             self.save_state(s)
             now = self.clock.now()
@@ -421,7 +514,7 @@ class Desk:
                  "symbol": symbol, "side": side, "qty": qty, "limit_price": str(limit), "notional_usd": str(notional),
                  "card": card_for(side, qty, symbol, limit), "reason": str(body.get("reason") or "")[:600],
                  "needs_approval": self.needs_approval(notional), "status": "pending",
-                 "client_order_id": "volent-P%s-%03d" % (day, n),
+                 "client_order_id": "volent-P%s-%03d-%s" % (day, n, s["desk_salt"]),
                  "inputs_seen": {"note_id": note and note["note_id"], "note_excerpt": note and note["text"][:300],
                                  "price": snap.get(symbol), "held_qty": port["positions"].get(symbol, {}).get("qty", 0),
                                  "cash": port["cash"], "spent_today_usd": port["spent_today_usd"]}}
@@ -491,12 +584,15 @@ class Desk:
                               "broker_response": p["broker_refusal"]})
                 return {"placed": False, "refused": "broker_refused", "detail": p["broker_refusal"]}
             s = self.state()
-            if p["side"] == "buy":
-                day = s["days"].setdefault(self.today(), {"buy_usd": "0"})
-                day["buy_usd"] = str(Decimal(day["buy_usd"]) + Decimal(p["notional_usd"]))
-            if path == "approved":
-                s["approved_orders_sent"] += 1
-            self.save_state(s)
+            counted = s.setdefault("counted", [])
+            if p["client_order_id"] not in counted:  # a crash before the proposal is saved "sent" never counts twice
+                if p["side"] == "buy":
+                    day = s["days"].setdefault(self.today(), {"buy_usd": "0"})
+                    day["buy_usd"] = str(Decimal(day["buy_usd"]) + Decimal(p["notional_usd"]))
+                if path == "approved":
+                    s["approved_orders_sent"] += 1
+                s["counted"] = (counted + [p["client_order_id"]])[-2000:]
+                self.save_state(s)
             rec = self.receipt({
                 "kind": "order", "proposal_id": pid, "inputs_seen": p["inputs_seen"],
                 "decision": {"by": "strategist", "card": p["card"], "reason": p["reason"]},
@@ -534,10 +630,15 @@ class Desk:
 
     # ---------------------------------------------------------------- risk
     def reduce(self, c, body):
+        """The risk agent trims ONE over-sized position on the owner's list, by at most what brings it back
+        under max_position_usd, with a limit order a band under the last price (never a market order).
+        Anything bigger is the kill switch's job, which stops trading and leaves the rest to the owner."""
         with self.lock:
             if body.get("side") != "sell":
                 raise Refused("sell_only", "the risk agent may only sell (reduce or close)")
             symbol = str(body.get("symbol") or "").upper()
+            if symbol not in self.rules["allowed_tickers"]:
+                raise Refused("ticker_not_allowed", "the risk agent trims only tickers on the owner's list; use the kill switch")
             qty = body.get("qty")
             if not isinstance(qty, int) or isinstance(qty, bool) or qty < 1:
                 raise Refused("bad_qty")
@@ -545,13 +646,25 @@ class Desk:
                 raise Refused("market_closed", "orders only during regular market hours")
             port = self.portfolio(c)
             held = port["positions"].get(symbol, {}).get("qty", 0)
-            if qty > held:
-                raise Refused("no_short", "selling %d %s but only %d held" % (qty, symbol, held))
-            cid = "volent-r-%s-%s-%d" % (self.clock.now().strftime("%Y%m%d"), symbol, qty)
-            order = {"symbol": symbol, "qty": str(qty), "side": "sell", "type": "market", "time_in_force": "day",
-                     "client_order_id": cid}
+            free = self.sellable(port, symbol)
+            if qty > free:
+                raise Refused("no_short", "selling %d %s but only %d held and not already offered" % (qty, symbol, free))
+            last = self.snapshot(c).get(symbol, {}).get("price")
+            if last is None:
+                raise Refused("no_price", "no recent price for %s" % symbol)
+            last = Decimal(str(last))
+            excess = Decimal(held - port["open_sell_qty"].get(symbol, 0)) * last - self.rules["max_position_usd"]
+            if excess <= 0:
+                raise Refused("not_over_position_max", "%s is not over %s; to stop trading use the kill switch" % (symbol, money(self.rules["max_position_usd"])))
+            most = int((excess / last).to_integral_value(rounding=ROUND_CEILING))
+            if qty > most:
+                raise Refused("over_trim", "at most %d %s brings it under %s; for more, use the kill switch" % (most, symbol, money(self.rules["max_position_usd"])))
+            limit = (last * (1 - self.rules["price_band_pct"] / 100)).quantize(Decimal("0.01"), ROUND_DOWN)
+            cid = "volent-r-%s-%s-%s" % (self.clock.now().strftime("%Y%m%d"), symbol, secrets.token_hex(4))
+            order = {"symbol": symbol, "qty": str(qty), "side": "sell", "type": "limit", "limit_price": str(limit),
+                     "time_in_force": "day", "extended_hours": False, "client_order_id": cid}
             st, resp = self.find_or_send(c, order)
-            rec = self.receipt({"kind": "risk_reduce", "inputs_seen": {"held_qty": held, "positions": port["positions"]},
+            rec = self.receipt({"kind": "risk_reduce", "inputs_seen": {"held_qty": held, "last_price": str(last), "positions": port["positions"]},
                                 "decision": {"by": "risk", "reason": str(body.get("reason") or "")[:600]},
                                 "approval": {"path": "none needed: sell-only reduction of a held position"},
                                 "order_sent": order,
@@ -571,6 +684,15 @@ class Desk:
                                 "broker_response": {"status_code": st, "cancelled": n}})
             return {"halted": True, "cancelled_open_orders": n, "receipt": rec,
                     "note": "The trader is stopped. Only the owner can resume (trading_desk.py resume)."}
+
+
+def lock_account(broker, c):
+    """Owner only, with the owner's consent: margin off (max_margin_multiplier 1) and shorting off at Alpaca."""
+    st, b = broker.call("trading", "PATCH", "/v2/account/configurations", c,
+                        body={"no_shorting": True, "max_margin_multiplier": "1"})
+    if st != 200:
+        return {"ok": False, "status_code": st, "message": str(b.get("message", ""))[:200]}
+    return {"ok": True, "no_shorting": b.get("no_shorting"), "max_margin_multiplier": b.get("max_margin_multiplier")}
 
 
 # -------------------------------------------------------------------- HTTP
@@ -662,7 +784,7 @@ def make_handler(desk, log_path):
                 code, doc = self.route()
             except Refused as e:
                 # 200 with refused: the volary passes only a 2xx body to the agent, and the agent must see why.
-                code = 401 if e.code in ("no_credentials", "keys_not_accepted", "not_paper_keys", "paper_keys_in_live_mode") else 200
+                code = 401 if e.code in ("no_credentials", "keys_not_accepted", "wrong_account", "not_paper_keys", "paper_keys_in_live_mode") else 200
                 doc = {"placed": False, "accepted": False, "refused": e.code, "detail": e.detail}
             except Exception as e:  # never echo internals or headers
                 code, doc = 500, {"error": "desk_error", "kind": type(e).__name__}
@@ -699,6 +821,8 @@ def main(argv=None):
     s.add_argument("--port", type=int, default=4301)
     s.add_argument("--test-mode", action="store_true", help="tests only: DATA/test-now clock, local fake broker")
     s.add_argument("--test-upstream", help="tests only: trading=http://127.0.0.1:P,data=http://127.0.0.1:P")
+    lk = sub.add_parser("lock-account", help="turn margin and shorting off at Alpaca (asks for the keys; stores nothing)")
+    lk.add_argument("--rules", required=True)
     for name in ("status", "resume", "receipts"):
         x = sub.add_parser(name)
         x.add_argument("--data", required=True)
@@ -707,6 +831,13 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "serve":
         return serve(a)
+    if a.cmd == "lock-account":
+        import getpass
+        rules = load_rules(a.rules)
+        key_id = getpass.getpass("Alpaca %s key id (hidden): " % rules["mode"]).strip()
+        secret = getpass.getpass("Alpaca %s secret (hidden): " % rules["mode"]).strip()
+        print(json.dumps(lock_account(Broker(rules["mode"]), (key_id, secret)), indent=1))
+        return
     f = os.path.join(a.data, "state.json")
     if not os.path.exists(f):
         sys.exit("no desk data in %s" % a.data)
