@@ -46,6 +46,10 @@ class FakeCardRail(Rail):
         out = self._call("list_authorizations", "/v1/authorizations", card=None)
         return out["data"] if isinstance(out, dict) else out
 
+    def list_transactions(self, since=None):
+        out = self._call("list_transactions", "/v1/transactions", since=since)
+        return out["data"] if isinstance(out, dict) else out
+
     def parse_authorization_request(self, headers, body):
         ok, why = verify_stripe_signature(self.webhook_secret, headers.get("Stripe-Signature"), body)
         if not ok:

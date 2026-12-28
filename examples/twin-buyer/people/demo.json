@@ -31,9 +31,9 @@
       "streamco.proof.test":  {"category": "subscriptions"}
     },
     "recurring": [
-      {"merchant": "roaster.proof.test",   "sku": "coffee-1kg",     "amount": "24.00"},
-      {"merchant": "homegoods.proof.test", "sku": "dish-soap",      "amount": "4.86"},
-      {"merchant": "streamco.proof.test",  "sku": "stream-monthly", "amount": "15.49"}
+      {"merchant": "roaster.proof.test",   "sku": "coffee-1kg",     "amount": "24.00", "min_days_between": 12},
+      {"merchant": "homegoods.proof.test", "sku": "dish-soap",      "amount": "4.86", "min_days_between": 12},
+      {"merchant": "streamco.proof.test",  "sku": "stream-monthly", "amount": "15.49", "min_days_between": 28}
     ],
     "blocked_categories": ["gift_cards", "money_transfer", "crypto", "gambling", "cash"],
     "approval_ttl_minutes": 120

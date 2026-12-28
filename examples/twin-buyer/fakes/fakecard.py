@@ -76,7 +76,7 @@ class FakeIssuer:
         self.webhook = webhook            # callable(headers: dict, body: bytes) -> (status, body bytes), or a URL
         self.webhook_timeout = webhook_timeout
         self.clock = clock
-        self.cardholders, self.cards, self.authorizations = {}, {}, []
+        self.cardholders, self.cards, self.authorizations, self.transactions = {}, {}, [], []
         self.lock = threading.RLock()
 
     # --- keys
@@ -162,6 +162,34 @@ class FakeIssuer:
         self._role(key)
         with self.lock:
             return [dict(a) for a in self.authorizations if card is None or a["card"] == card]
+
+    def list_transactions(self, key, since=None):
+        self._role(key)
+        with self.lock:
+            return [dict(t) for t in self.transactions if since is None or t["created"] >= since]
+
+    # --- the merchant side: captures, force posts, refunds (Stripe: issuing transactions)
+    def capture(self, auth_id, amount):
+        """The merchant settles an authorization; `amount` may be larger (tips, holds) as on real networks."""
+        with self.lock:
+            a = next(x for x in self.authorizations if x["id"] == auth_id and x["approved"])
+            return self._tx("capture", a["card"], amount, a["currency"], auth_id)
+
+    def force_post(self, card_id, amount, currency="usd"):
+        """An offline charge with no authorization (and so no webhook)."""
+        with self.lock:
+            return self._tx("capture", card_id, amount, currency, None)
+
+    def refund(self, auth_id, amount):
+        with self.lock:
+            a = next(x for x in self.authorizations if x["id"] == auth_id)
+            return self._tx("refund", a["card"], -amount, a["currency"], auth_id)
+
+    def _tx(self, kind, card, amount, currency, auth_id):
+        t = {"id": "ipi_" + secrets.token_hex(8), "type": kind, "card": card, "authorization": auth_id,
+             "amount": amount, "currency": currency, "created": self.clock()}
+        self.transactions.append(t)
+        return dict(t)
 
     # --- the merchant side: an authorization
     def authorize(self, number, exp_month, exp_year, cvc, amount, currency, merchant_data):
@@ -309,6 +337,8 @@ def serve(issuer, port, host="127.0.0.1"):
                     out = issuer.freeze_all(key, a["cardholder"])
                 elif p == "/v1/authorizations":
                     out = {"data": issuer.list_authorizations(key, a.get("card"))}
+                elif p == "/v1/transactions":
+                    out = {"data": issuer.list_transactions(key, a.get("since"))}
                 elif p == "/v1/test_helpers/authorize":
                     out = issuer.test_authorization(key, a["card"], a["amount"], a["currency"], a["merchant_data"])
                 else:

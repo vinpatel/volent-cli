@@ -200,6 +200,9 @@ class Duplicates(unittest.TestCase):
         self.assertEqual((again["decision"], again["rule"]), ("refuse", "8_duplicate"))
         w.clock.offset += td.DAY + 60
         later = w.propose("roaster.proof.test", "coffee-1kg")
+        self.assertEqual((later["decision"], later["rule"]), ("ask", "6_recurring_too_soon"))   # not a duplicate, but too soon
+        w.clock.offset += 12 * td.DAY
+        later = w.propose("roaster.proof.test", "coffee-1kg")
         self.assertEqual(later["decision"], "auto")                  # a real restock later is fine
 
     def test_retry_with_same_idempotency_key_charges_once(self):

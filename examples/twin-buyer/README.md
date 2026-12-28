@@ -41,6 +41,7 @@ Each agent has its own desk token, and the desk refuses calls outside its role. 
 cd examples/twin-buyer
 python3 -I tests/test_desk.py      # rules, receipts, rails, manifests (18 tests)
 python3 -I tests/test_threats.py   # the threat model (23 tests)
+python3 -I tests/test_review_fixes.py   # one test per review fix (9 tests)
 ```
 
 Python 3.9+ standard library only. There is no VM and no network: the tests use loopback only.
@@ -89,16 +90,29 @@ fleet.py                    provisions the four agents onto the person's own vol
 tests/                      the two suites above
 ```
 
+## Review fixes (2026-12-27)
+
+The review of the first commit found six blocker/major problems. Each now has a test in `tests/test_review_fixes.py`:
+
+- **Shop error after a successful charge.** The outcome now comes from the issuer, not the shop. If the issuer approved but the shop's answer was lost, the desk asks the shop again with the same idempotency key; if it still has no order, the purchase is `charged_unconfirmed`, counted in the budget and the duplicate check, flagged, and given a receipt that says the money moved.
+- **Gift cards under a normal category.** Items whose SKU or name looks like stored value (gift card, voucher, prepaid, top-up, reload, store credit) are refused at any shop. The approval card shows the SKU next to the shop's item name.
+- **Recurring auto-buys with no gap.** Each recurring rule has `min_days_between` (default 7). A repeat sooner than that asks the person.
+- **A single-card freeze that silently failed.** The desk records the frozen card first, refuses it in the decision table and at the issuer's real-time check, and retries the issuer call on every watcher run until it succeeds.
+- **Captures never checked.** `reconcile` now also reads the issuer's transactions: a capture larger than the authorization (tips, holds) or a charge with no authorization (force post) is flagged and freezes the card; refunds are recorded. The Stripe adapter pages through lists with `created[gte]` and `starting_after`.
+- **"The desk cannot reactivate cards or raise limits" on Stripe.** Only proved against the fake issuer. Until a Stripe sandbox shows a restricted key can be limited to "freeze only", `twin_admin.check_drift` (run with the person's key) reads what the issuer holds and reports loosened limits or reactivated cards. The claim stays off every page until then.
+
+Medium and low findings from the same review (crash recovery, receipt numbering, rule value checks, approval-link channel, agent notes, receipt hash chain, body size, shop text, currency in the fake issuer, the in-flight window, the lock during re-quote) are still open.
+
 ## Not done yet (honest list)
 
 - **The run on a proof volary** with the scripted model (`e2e.sh`, `gen_script.py`, `script.json`, as in `product-fleets`). It needs the CF hosted image (78867d9b / 07d390dc). The manifests are checked by `tests/test_desk.py Manifests` but have not been posted to a volary yet.
 - **Phase B, Stripe Issuing test mode.** `desk/rails/stripe_issuing.py` exists and refuses live keys. Its request building and webhook parsing are tested with a fake transport only. It needs the owner's own sandbox, created by him, with his test keys supplied through `PUT /v1/secrets` from a file. It is still unverified whether Issuing turns on in a sandbox without approval, and whether a Stripe restricted key can be limited to "freeze, but not change limits".
 - **The desk sees the card number at checkout** with the fake shop, as a merchant integration would. It is never logged, stored or passed to an agent (tested). With Stripe Link one-time cards or Shared Payment Tokens (the production consumer path in the design), the desk would not see it at all.
-- Trial-trap cards (design gate 7), quiet hours, refund tracking, linking each receipt to the volary's signed record (`volary_record` is left empty for the e2e run to fill), and push, SMS or passkey approvals. VOLENT has no push, SMS or passkey approval today: approval is the signed link or the Control page.
+- Trial-trap cards (design gate 7), quiet hours, refund receipts (refunds are recorded on the intent, no receipt yet), linking each receipt to the volary's signed record (`volary_record` is left empty for the e2e run to fill), and push, SMS or passkey approvals. VOLENT has no push, SMS or passkey approval today: approval is the signed link or the Control page.
 - `desk/ed25519.py` is a plain RFC 8032 implementation and is not constant-time. Use a vetted library in production.
 
 ## What we may and may not say
 
-We may say these, when true for the deployment: "It buys only inside the rules you set, and asks you for anything else." "Spending limits are enforced by the card issuer, not just by our software." "Freeze everything in one tap." "A signed receipt for every purchase." Demo pages may say: "Runs with a sample card issuer and sample shops. No real money."
+We may say these, when true for the deployment: "It buys only inside the rules you set, and asks you for anything else." "Spending limits are enforced by the card issuer, not just by our software." (on Stripe only after the sandbox check above) "Freeze everything in one tap." "A signed receipt for every purchase." Demo pages may say: "Runs with a sample card issuer and sample shops. No real money."
 
 We may not say: "completely secure", "bank-grade", "fully autonomous", "Zelle-like", "Visa/Mastercard certified", "works with any card". See DESIGN.md section 13.

@@ -67,6 +67,14 @@ class FakeAdmin:
     def set_controls(self, kind, oid, controls):
         (self.iss.update_card if kind == "card" else self.iss.update_cardholder)(self.key, oid, spending_controls=controls)
 
+    def read(self, kind, oid):
+        """{status, spending_controls} as the issuer holds them now."""
+        if kind == "card":
+            c = self.iss.public_card(oid)
+        else:
+            c = self.iss.cardholders[oid]
+        return {"status": c["status"], "spending_controls": c["spending_controls"]}
+
     def activate(self, kind, oid):
         (self.iss.update_card if kind == "card" else self.iss.update_cardholder)(self.key, oid, status="active")
 
@@ -83,6 +91,33 @@ def apply_limits(admin, person, existing=None):
         return existing
     holder = admin.create_cardholder(person["person"]["display_name"], holder_c)
     return {"cardholder": holder, "cards": {cat: admin.create_card(holder, cat, sc) for cat, sc in card_c.items()}}
+
+
+def _norm(sc):
+    return {"spending_limits": sorted((int(x["amount"]), x["interval"]) for x in sc.get("spending_limits", [])),
+            "allowed_categories": sorted(sc.get("allowed_categories") or []),
+            "blocked_categories": sorted(sc.get("blocked_categories") or [])}
+
+
+def check_drift(admin, person, cards, expect_active=None):
+    """Run with the PERSON's key on a schedule. On a real issuer the desk's restricted key may be
+    able to do more than the fake allows (reactivate a card, loosen spending controls); this check
+    does not trust the split, it reads what the issuer holds and reports any difference from the
+    person's rules. `expect_active`: {card_id: bool}, the statuses the person last set (default: all
+    active). Returns a list of problems; empty means no drift."""
+    holder_c, card_c = issuer_controls(person["rules"])
+    problems = []
+    got = admin.read("cardholder", cards["cardholder"])
+    if _norm(got["spending_controls"]) != _norm(holder_c):
+        problems.append({"object": cards["cardholder"], "kind": "cardholder", "problem": "spending_controls_changed"})
+    for cat, c in cards["cards"].items():
+        got = admin.read("card", c["id"])
+        if cat in card_c and _norm(got["spending_controls"]) != _norm(card_c[cat]):
+            problems.append({"object": c["id"], "kind": "card", "problem": "spending_controls_changed"})
+        want = (expect_active or {}).get(c["id"], True)
+        if not want and got["status"] == "active":
+            problems.append({"object": c["id"], "kind": "card", "problem": "reactivated_without_the_person"})
+    return problems
 
 
 def unfreeze(admin, cards):

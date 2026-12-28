@@ -17,7 +17,8 @@ Endpoints used (Stripe API reference, Issuing):
   GET  /v1/issuing/cards/{id}?expand[]=number&expand[]=cvc   card details for checkout
   POST /v1/issuing/cards/{id}            status=inactive              freeze one card
   POST /v1/issuing/cardholders/{id}      status=inactive              freeze the cardholder
-  GET  /v1/issuing/authorizations                                     reconcile
+  GET  /v1/issuing/authorizations       created[gte], paged              reconcile
+  GET  /v1/issuing/transactions         created[gte], paged              captures, force posts, refunds
   POST /v1/test_helpers/issuing/authorizations                        sandbox purchase
 """
 import json
@@ -96,12 +97,30 @@ class StripeIssuingRail(Rail):
             self.freeze_card(cid)
         return self._req("POST", "/v1/issuing/cardholders/%s" % urllib.parse.quote(cardholder_id), {"status": "inactive"})
 
-    def list_authorizations(self):
-        out = self._req("GET", "/v1/issuing/authorizations", {"limit": 100})
+    def _all(self, path, since=None, max_pages=50):
+        """Every object, page by page (Stripe lists hold at most 100 per page)."""
+        params, data = {"limit": 100}, []
+        if since:
+            params["created"] = {"gte": int(since)}
+        for _ in range(max_pages):
+            out = self._req("GET", path, params)
+            data.extend(out.get("data", []))
+            if not out.get("has_more") or not out.get("data"):
+                return data
+            params["starting_after"] = out["data"][-1]["id"]
+        raise RailError("too many pages; reconcile more often")
+
+    def list_transactions(self, since=None):
+        return [{"id": t["id"], "type": t["type"], "card": t["card"] if isinstance(t["card"], str) else t["card"]["id"],
+                 "authorization": t.get("authorization"), "amount": abs(int(t["amount"])), "currency": t["currency"],
+                 "created": t.get("created")}
+                for t in self._all("/v1/issuing/transactions", since)]
+
+    def list_authorizations(self, since=None):
         return [{"id": a["id"], "card": a["card"]["id"], "amount": a["amount"], "currency": a["currency"],
                  "approved": a["approved"], "merchant": {"network_id": a["merchant_data"].get("network_id"),
                                                          "name": a["merchant_data"].get("name")}}
-                for a in out.get("data", [])]
+                for a in self._all("/v1/issuing/authorizations", since)]
 
     def parse_authorization_request(self, headers, body):
         ok, why = verify_stripe_signature(self.webhook_secret, headers.get("Stripe-Signature"), body)

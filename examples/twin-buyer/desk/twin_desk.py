@@ -71,6 +71,13 @@ ROLES = {
     "watcher": {"ledger", "flag", "freeze", "reconcile", "digest"},
 }
 BLOCKED_ALWAYS = {"gift_cards", "money_transfer", "crypto", "gambling", "cash"}
+# Items that hold money, whatever category the shop puts on them (a grocery store's gift card
+# is still a gift card; the issuer only sees the shop's category, so lock B cannot catch it).
+STORED_VALUE_WORDS = ("gift card", "giftcard", "gift-card", "gift_card", "egift", "e-gift", "gift voucher", "voucher",
+                      "prepaid", "pre-paid", "stored value", "top-up", "topup", "top up", "reload", "gc-", "store credit")
+# Money is out of the account (the issuer approved it), whatever the shop answered.
+CHARGED = ("bought", "in_flight", "authorized", "charged_unconfirmed")
+RECURRING_MIN_DAYS = 7     # default gap between two automatic buys of the same item
 
 
 def cents(x):
@@ -208,7 +215,7 @@ class TwinDesk:
     def _spent(self, since, category=None, exclude=None):
         tot = 0
         for it in self.s["intents"].values():
-            if it["id"] == exclude or it["status"] not in ("bought", "in_flight", "authorized"):
+            if it["id"] == exclude or it["status"] not in CHARGED:
                 continue
             if (it.get("charged_at") or it["created_at"]) < since:
                 continue
@@ -219,7 +226,7 @@ class TwinDesk:
 
     def _duplicate(self, it):
         for o in self.s["intents"].values():
-            if o["id"] == it["id"] or o["status"] not in ("bought", "in_flight", "authorized"):
+            if o["id"] == it["id"] or o["status"] not in CHARGED:
                 continue
             if self.now() - (o.get("charged_at") or o["created_at"]) >= DAY:
                 continue
@@ -229,6 +236,12 @@ class TwinDesk:
                 return "same_merchant_and_amount_within_24h"
         return None
 
+    def _last_charged(self, merchant, sku, exclude):
+        ts = [o.get("charged_at") or o["created_at"] for o in self.s["intents"].values()
+              if o["id"] != exclude and o["status"] in CHARGED and o["merchant"] == merchant
+              and any(ln["sku"] == sku for ln in o["lines"])]
+        return max(ts) if ts else None
+
     def evaluate(self, it):
         """The decision table (DESIGN.md section 4). Returns (decision, rule, reason)."""
         r, amt = self.rules, it["amount_minor"]
@@ -237,6 +250,12 @@ class TwinDesk:
         cats = {it["category"]} | {ln["category"] for ln in it["lines"]}
         if cats & self.blocked():
             return "refuse", "2_blocked_category", "blocked category: %s" % ", ".join(sorted(cats & self.blocked()))
+        for ln in it["lines"]:
+            text = ("%s %s" % (ln.get("sku", ""), ln.get("name", ""))).lower()
+            if any(wd in text for wd in STORED_VALUE_WORDS):
+                return "refuse", "2_stored_value_item", "gift cards, vouchers and prepaid value are never bought"
+        if it.get("card_id") in self.s.get("frozen_cards", []):
+            return "refuse", "1_card_frozen", "this card is frozen"
         if it["currency"] != r["currency"]:
             return "refuse", "3_currency", "only %s" % r["currency"]
         if amt > cents(r["hard_max_per_purchase"]):
@@ -260,6 +279,11 @@ class TwinDesk:
         if len(it["lines"]) == 1 and it["lines"][0]["qty"] == 1 and cat.get("auto_recurring"):
             for rec in r.get("recurring", []):
                 if rec["merchant"] == it["merchant"] and rec["sku"] == it["lines"][0]["sku"]:
+                    gap = rec.get("min_days_between", RECURRING_MIN_DAYS)
+                    last = self._last_charged(it["merchant"], rec["sku"], it["id"])
+                    if last is not None and self.now() - last < gap * DAY:
+                        return "ask", "6_recurring_too_soon", "bought %d days ago; this item repeats every %s days" % (
+                            (self.now() - last) // DAY, gap)
                     if amt <= cents(rec["amount"]):
                         return "auto", "6_recurring", "recurring item at or below %s" % money(cents(rec["amount"]))
                     return "ask", "6_recurring_price_up", "price went up from %s" % money(cents(rec["amount"]))
@@ -528,21 +552,36 @@ class TwinDesk:
             err = "rail: %s" % str(e)[:80]
         except Exception as e:  # noqa: BLE001 - never echo the exception text: it may hold card data
             err = "checkout failed (%s)" % type(e).__name__
+        if it["status"] == "authorized" and not (order and order.get("authorization_id") == it.get("authorization_id")) \
+                and self.checkout_mode != "simulate":
+            # the issuer approved our charge but the shop's answer was lost: ask again with the
+            # same idempotency key (the shop returns the stored order; it must not charge twice)
+            try:
+                order = shop.checkout([{"sku": ln["sku"], "qty": ln["qty"]} for ln in it["lines"]],
+                                      self.rail.card_for_checkout(it["card_id"]), address, it["id"])
+            except Exception:  # noqa: BLE001
+                pass
         with self.lock:
-            ok = bool(order and order["approved"] and it["status"] == "authorized"
-                      and it.get("authorization_id") == order["authorization_id"])
-            it.update(status="bought" if ok else "declined",
+            charged = it["status"] == "authorized"          # the issuer's word, not the shop's
+            ok = bool(charged and order and order["approved"] and it.get("authorization_id") == order["authorization_id"])
+            iss = next((a for a in reversed(self.s["auths"]) if charged and a["authorization_id"] == it.get("authorization_id")), None)
+            it.update(status="bought" if ok else ("charged_unconfirmed" if charged else "declined"),
                       order_id=(order or {}).get("order_id"),
                       auth_result={"approved": ok, "authorization_id": (order or {}).get("authorization_id"),
-                                   "amount": (order or {}).get("amount"),
+                                   "amount": iss["amount"] if iss else (order or {}).get("amount"),
+                                   "charged": charged,
                                    "decline_reason": None if ok else (err or (order or {}).get("decline_reason") or "not_authorized"),
                                    "desk_check": it.get("webhook_reason") or ("matches_intent" if ok else None)})
-            if not ok:
+            if charged and not ok:
+                it["auth_result"]["authorization_id"] = it["authorization_id"]
+                self.flag("charged_unconfirmed", by="desk", intent=it["id"], authorization=it["authorization_id"],
+                          reason="the issuer approved the charge but the shop did not confirm the order; counted as spent")
+            elif not ok:
                 self.flag("charge_declined", by="desk", intent=it["id"], reason=it["auth_result"]["decline_reason"])
             rc = self.write_receipt(it, ap)
             it["receipt_id"] = rc["receipt_id"]
             self.save()
-            return (200 if ok else 402), {"status": it["status"], "receipt_id": rc["receipt_id"],
+            return (200 if ok else 202 if charged else 402), {"status": it["status"], "receipt_id": rc["receipt_id"],
                                           "authorization": it["auth_result"]}
 
     # ------------------------------------------------------------ the issuer's real-time check (LOCK B's gate)
@@ -571,6 +610,8 @@ class TwinDesk:
     def _match(self, req):
         if self.s["frozen"]:
             return False, "twin_frozen", None
+        if req["card_id"] in self.s.get("frozen_cards", []):
+            return False, "card_frozen", None
         live = [i for i in self.s["intents"].values() if i["status"] == "in_flight" and i["card_id"] == req["card_id"]]
         if not live:
             used = [i for i in self.s["intents"].values() if i["status"] in ("authorized", "bought") and
@@ -646,11 +687,7 @@ class TwinDesk:
             if card_id is not None:
                 if card_id not in {c["id"] for c in self.cards["cards"].values()}:
                     raise Refused(404, "unknown_card")
-                try:
-                    self.rail.freeze_card(card_id)
-                    rail_ok = True
-                except RailError:
-                    rail_ok = False
+                rail_ok = self._freeze_card(card_id)
                 self.flag("card_frozen", by=by, card=card_id, reason=reason, issuer_ok=rail_ok)
                 self.save()
                 return {"frozen": card_id, "issuer_ok": rail_ok}
@@ -668,16 +705,45 @@ class TwinDesk:
                 rail_ok = True
             except RailError:
                 out, rail_ok = None, False
+            self.s["issuer_freeze_all_pending"] = not rail_ok
             self.flag("twin_frozen", by=by, reason=reason, approvals_voided=voided, issuer_ok=rail_ok)
             self.save()
             return {"frozen": "all", "approvals_voided": voided, "issuer_ok": rail_ok, "issuer": out,
                     "next": "stop the buyer agent on the volary (fleet.py stop-buyer); unfreezing needs the person"}
+
+    def _freeze_card(self, card_id):
+        """Fail closed first: the desk refuses the card from now on, then tells the issuer.
+        If the issuer call fails, it stays on a retry list that every watcher run works through."""
+        fc = self.s.setdefault("frozen_cards", [])
+        if card_id not in fc:
+            fc.append(card_id)
+        pend = self.s.setdefault("issuer_freeze_pending", [])
+        try:
+            self.rail.freeze_card(card_id)
+            if card_id in pend:
+                pend.remove(card_id)
+            return True
+        except RailError:
+            if card_id not in pend:
+                pend.append(card_id)
+            return False
+
+    def retry_issuer_freezes(self):
+        for cid in list(self.s.get("issuer_freeze_pending", [])):
+            self._freeze_card(cid)
+        if self.s.get("issuer_freeze_all_pending"):
+            try:
+                self.rail.freeze_all(self.cards["cardholder"], [c["id"] for c in self.cards["cards"].values()])
+                self.s["issuer_freeze_all_pending"] = False
+            except RailError:
+                pass
 
     def reconcile(self, role, a):
         """Every approved authorization at the issuer must belong to exactly one intent we charged.
         Anything else freezes that card and is flagged."""
         fields(a, ())
         with self.lock:
+            self.retry_issuer_freezes()
             ours = {i.get("authorization_id") for i in self.s["intents"].values() if i.get("authorization_id")}
             known = set(self.s.get("reconciled", []))
             found = []
@@ -687,12 +753,50 @@ class TwinDesk:
                 found.append(au["id"])
                 self.s.setdefault("reconciled", []).append(au["id"])
                 self.flag("charge_without_intent", by=role, authorization=au["id"], card=au["card"], amount=au["amount"])
-                try:
-                    self.rail.freeze_card(au["card"])
-                except RailError:
-                    pass
+                self._freeze_card(au["card"])
+            settled = self._reconcile_transactions(role, ours, found)
             self.save()
-            return 200, {"unexpected": found}
+            return 200, {"unexpected": found, "settlements": settled,
+                         "issuer_freeze_pending": list(self.s.get("issuer_freeze_pending", []))}
+
+    def _reconcile_transactions(self, role, ours, found):
+        """Captures, force posts and refunds (finding: authorizations alone miss tips, over-captures and
+        offline charges). Every issuer transaction must belong to one of our authorizations and be
+        no larger than what that authorization approved; anything else freezes the card."""
+        by_auth = {i["authorization_id"]: i for i in self.s["intents"].values() if i.get("authorization_id")}
+        seen = set(self.s.setdefault("transactions_seen", []))
+        out = []
+        for tx in self.rail.list_transactions(self.s.get("transactions_cursor")):
+            self.s["transactions_cursor"] = max(self.s.get("transactions_cursor") or 0, tx.get("created") or 0)
+            if tx["id"] in seen:
+                continue
+            seen.add(tx["id"])
+            self.s["transactions_seen"].append(tx["id"])
+            it = by_auth.get(tx.get("authorization"))
+            if tx["type"] == "refund":
+                if it:
+                    it["amount_refunded_minor"] = it.get("amount_refunded_minor", 0) + abs(tx["amount"])
+                self.flag("refund", by=role, transaction=tx["id"], intent=it["id"] if it else None, amount=abs(tx["amount"]))
+                out.append({"transaction": tx["id"], "kind": "refund"})
+                continue
+            if it is None:
+                self.flag("capture_without_our_authorization", by=role, transaction=tx["id"], card=tx["card"],
+                          amount=tx["amount"], authorization=tx.get("authorization"))
+                self._freeze_card(tx["card"])
+                found.append(tx["id"])
+                out.append({"transaction": tx["id"], "kind": "unexpected"})
+                continue
+            it["amount_captured_minor"] = it.get("amount_captured_minor", 0) + tx["amount"]
+            approved = it["auth_result"]["amount"] if it.get("auth_result") else it["amount_minor"]
+            if it["amount_captured_minor"] > approved:
+                self.flag("captured_more_than_approved", by=role, intent=it["id"], transaction=tx["id"],
+                          approved=approved, captured=it["amount_captured_minor"])
+                self._freeze_card(tx["card"])
+                found.append(tx["id"])
+                out.append({"transaction": tx["id"], "kind": "over_capture"})
+            else:
+                out.append({"transaction": tx["id"], "kind": "capture"})
+        return out
 
     def digest(self, role=None, a=None):
         fields(a or {}, ())
@@ -740,6 +844,9 @@ class TwinDesk:
     def unfreeze(self, by="person"):
         with self.lock:
             self.s["frozen"] = False
+            self.s["frozen_cards"] = []
+            self.s["issuer_freeze_pending"] = []
+            self.s["issuer_freeze_all_pending"] = False
             self.event("unfrozen", by=by)
             self.save()
             return {"frozen": False, "issuer": "cards stay inactive until you run twin_admin.py unfreeze with your own key"}
@@ -828,7 +935,7 @@ def make_handler(desk):
                 "<form method=post><input type=hidden name=decision value=reject><button>Reject</button></form>"
                 % html.escape(money(ap["amount_max_minor"], ap["currency"])))
             return CARD_HTML % {k: html.escape(str(v)) if k != "forms" else v for k, v in {
-                "items": ", ".join("%d x %s" % (ln["qty"], ln["name"]) for ln in it["lines"]),
+                "items": ", ".join("%d x %s [sku %s]" % (ln["qty"], ln["name"][:80], ln["sku"]) for ln in it["lines"]),
                 "merchant": it["merchant_name"], "host": it["merchant"],
                 "newshop": "" if it["merchant"] in desk.rules["merchants"] else " - new shop, not on your list yet",
                 "amount": money(it["amount_minor"], it["currency"]), "last4": it["last4"], "purpose": it["category"],

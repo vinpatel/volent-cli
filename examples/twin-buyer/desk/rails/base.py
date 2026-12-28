@@ -61,6 +61,11 @@ class Rail:
         """[{id, card, amount, currency, approved, merchant: {network_id, name}}]"""
         raise NotImplementedError
 
+    def list_transactions(self, since=None):
+        """Issuer transactions (captures, force posts, refunds) created at or after `since` (unix s):
+        [{id, type: capture|refund, card, authorization (or None for a force post), amount, currency, created}]"""
+        raise NotImplementedError
+
     def parse_authorization_request(self, headers, body):
         """Verify the issuer's signature and return the normalized request:
         {authorization_id, card_id, last4, amount, currency, merchant_network_id,
